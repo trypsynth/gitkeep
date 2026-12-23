@@ -15,6 +15,7 @@
 - Fixed a long sync undoing changes made to the config while it was cloning, such as by `gitkeep add` in another terminal
 - Fixed repos you removed from a tracked account coming back after the account was renamed
 - Fixed Ctrl+C or an error partway through `gitkeep remove` leaving everything it had already removed still tracked
+- Fixed turning submodules on, such as with `gitkeep sync --submodules`, doing nothing for repos already cloned until their next push
 
 ## 0.5.0
 

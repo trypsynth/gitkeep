@@ -13,7 +13,7 @@ use chrono::{DateTime, Utc};
 
 use super::{
 	SyncContext, SyncState, Verbosity,
-	git::{PullOutcome, git_clone, git_head, git_pull, update_submodules},
+	git::{PullOutcome, git_clone, git_head, git_pull, has_new_submodules, update_submodules},
 };
 use crate::{
 	config::Config,
@@ -48,7 +48,9 @@ enum Outcome {
 	Updated {
 		warning: Option<String>,
 	},
-	UpToDate,
+	UpToDate {
+		warning: Option<String>,
+	},
 	/// A wiki that couldn't be cloned, which almost always means it has no pages yet.
 	NoWiki,
 	Failed(String),
@@ -130,7 +132,9 @@ impl Plan {
 				let stored = sync_state.state.repos.get(full_name);
 				if stored.and_then(|s| s.id).zip(repo.id).is_some_and(|(stored_id, id)| stored_id != id) {
 					JobKind::Reclone
-				} else if should_skip_pull(repo.pushed_at, stored.and_then(|s| s.pushed_at)) {
+				} else if should_skip_pull(repo.pushed_at, stored.and_then(|s| s.pushed_at))
+					&& !(wanted.submodules && has_new_submodules(&repo_dir))
+				{
 					sync_state.totals.pulled_up_to_date += 1;
 					continue;
 				} else {
@@ -230,7 +234,9 @@ fn run_job(job: &Job, verbosity: Verbosity) -> Outcome {
 			}
 			match git_pull(&job.repo_dir, verbosity) {
 				PullOutcome::Updated => Outcome::Updated { warning: submodules(job, verbosity, "update") },
-				PullOutcome::UpToDate => Outcome::UpToDate,
+				PullOutcome::UpToDate => Outcome::UpToDate {
+					warning: has_new_submodules(&job.repo_dir).then(|| submodules(job, verbosity, "clone")).flatten(),
+				},
 				PullOutcome::Fatal => {
 					if verbosity == Verbosity::Verbose {
 						println!("  Pull failed for {}, re-cloning...", job.full_name);
@@ -260,7 +266,7 @@ fn reclone(job: &Job, verbosity: Verbosity) -> Outcome {
 	if git_head(&tmp).is_none() {
 		let _ = fs::remove_dir_all(&tmp);
 		return if git_head(&job.repo_dir).is_none() {
-			Outcome::UpToDate
+			Outcome::UpToDate { warning: None }
 		} else {
 			Outcome::Failed(format!("{} has no commits upstream any more, so the old copy was kept.", job.full_name))
 		};
@@ -315,8 +321,9 @@ fn record(job: &Job, outcome: Outcome, verbosity: Verbosity, sync_state: &mut Sy
 			}
 			totals.pulled_updated += 1;
 		}
-		Outcome::UpToDate => {
+		Outcome::UpToDate { warning } => {
 			state.mark_synced(&job.full_name, job.pushed_at, job.id);
+			warn(warning);
 			totals.pulled_up_to_date += 1;
 		}
 		Outcome::NoWiki => {}
@@ -563,6 +570,47 @@ mod tests {
 		fs::remove_dir_all(&root).unwrap();
 		assert!(kept, "the old copy survives");
 		assert!(matches!(emptied, Outcome::Failed(_)));
-		assert!(matches!(still_empty, Outcome::UpToDate), "an empty repo isn't cloned again every sync");
+		assert!(matches!(still_empty, Outcome::UpToDate { .. }), "an empty repo isn't cloned again every sync");
+	}
+
+	#[test]
+	fn turning_submodules_on_fetches_them_for_an_unchanged_clone() {
+		let root = env::temp_dir().join(format!("gitkeep-submodules-test-{}", process::id()));
+		let source = root.join("source");
+		fs::create_dir_all(&source).unwrap();
+		let git = |args: &[&str]| {
+			let identity = ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "protocol.file.allow=always"];
+			let output = Command::new("git").args(identity).args(args).current_dir(&source).output().unwrap();
+			assert!(output.status.success(), "{output:?}");
+		};
+		git(&["init", "-q"]);
+		git(&["commit", "-q", "--allow-empty", "-m", "init"]);
+		git(&["submodule", "add", "-q", &source.to_string_lossy(), "sub"]);
+		git(&["commit", "-q", "-m", "submodule"]);
+		let pushed_at = Some(Utc::now());
+		let listed = || RemoteRepo {
+			pushed_at,
+			clone_url: Some(source.to_string_lossy().into_owned()),
+			..remote("alice/repo", None)
+		};
+		let ctx =
+			SyncContext { archive_dir: &root, opts: SyncOptions::default(), verbosity: Verbosity::Quiet, jobs: 1 };
+		let mut state = State::default();
+		let mut totals = Totals::default();
+		let mut sync_state = SyncState { state: &mut state, totals: &mut totals };
+		let mut sync = |submodules: bool| {
+			let mut plan = Plan::default();
+			let wanted = Wanted { submodules, ..Wanted::default() };
+			plan.add(vec![listed()], wanted, ctx, &Config::default(), &mut sync_state);
+			let planned = plan.jobs.len();
+			plan.run(ctx, &mut sync_state);
+			// Fetching from a local path is refused unless your git config allows it, but git still
+			// records that the submodule is wanted.
+			let config = fs::read_to_string(root.join("alice/repo/.git/config")).unwrap();
+			(planned, config.contains("[submodule \""))
+		};
+		let runs = [sync(false), sync(false), sync(true), sync(true)];
+		fs::remove_dir_all(&root).unwrap();
+		assert_eq!(runs, [(1, false), (0, false), (1, true), (0, true)]);
 	}
 }

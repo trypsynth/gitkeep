@@ -1,4 +1,5 @@
 use std::{
+	fs,
 	io::{self, Write as _},
 	path::Path,
 	process::{Command, Stdio},
@@ -95,6 +96,13 @@ pub fn git_clone(url: &str, dest: &Path, verbosity: Verbosity) -> Result<()> {
 	let mut cmd = git();
 	cmd.args(["clone", "--", url]).arg(dest);
 	run_git(cmd, verbosity, "git clone")
+}
+
+/// Whether the repo has submodules that were never set up, because they weren't wanted until now. One
+/// that was tried and couldn't be fetched doesn't count, so a dead one isn't tried on every sync.
+pub fn has_new_submodules(repo_dir: &Path) -> bool {
+	repo_dir.join(".gitmodules").exists()
+		&& fs::read_to_string(repo_dir.join(".git").join("config")).is_ok_and(|c| !c.contains("[submodule \""))
 }
 
 /// Initializes and updates submodules to the commit recorded by the superproject. Idempotent,
