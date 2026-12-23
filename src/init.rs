@@ -5,7 +5,7 @@ use dirs::home_dir;
 
 use crate::{
 	config::Config,
-	utils::{ask, confirm},
+	utils::{ask, confirm, strip_tilde},
 };
 
 pub fn run() -> Result<()> {
@@ -36,7 +36,7 @@ pub fn run() -> Result<()> {
 
 /// Pin a relative archive directory to the current directory so later runs don't depend on where they start.
 fn resolve_archive_dir(dir: &str) -> Result<String> {
-	if dir == "~" || dir.starts_with("~/") || Path::new(dir).is_absolute() {
+	if strip_tilde(dir).is_some() || Path::new(dir).is_absolute() {
 		return Ok(dir.to_string());
 	}
 	let abs = path::absolute(dir).with_context(|| format!("Could not resolve {dir} to an absolute path"))?;
@@ -51,9 +51,16 @@ mod tests {
 
 	#[test]
 	fn resolve_archive_dir_keeps_absolute_and_tilde_paths() {
-		assert_eq!(resolve_archive_dir("/srv/gh").unwrap(), "/srv/gh");
+		let absolute = if cfg!(windows) { r"C:\srv\gh" } else { "/srv/gh" };
+		assert_eq!(resolve_archive_dir(absolute).unwrap(), absolute);
 		assert_eq!(resolve_archive_dir("~/gh").unwrap(), "~/gh");
 		assert_eq!(resolve_archive_dir("~").unwrap(), "~");
+	}
+
+	#[cfg(windows)]
+	#[test]
+	fn resolve_archive_dir_keeps_tilde_paths_with_a_backslash() {
+		assert_eq!(resolve_archive_dir(r"~\gh").unwrap(), r"~\gh");
 	}
 
 	#[test]

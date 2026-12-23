@@ -20,7 +20,7 @@ pub use self::{
 };
 use crate::{
 	forge::{Forge, ForgeKind, Forgejo, GitHub, GitLab, Gitolite, PlainGit, Target, display_name, split_host},
-	utils::write_atomic,
+	utils::{strip_tilde, write_atomic},
 };
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -114,10 +114,12 @@ impl Config {
 		let home = || home_dir().context("Could not find your home directory");
 		match self.archive_dir.as_deref() {
 			None => Ok(home()?.join("gitkeep")),
-			Some("~") => home(),
 			// Relative paths are relative to home, not the current directory; joining an absolute
 			// path leaves it unchanged.
-			Some(dir) => Ok(home()?.join(dir.strip_prefix("~/").unwrap_or(dir))),
+			Some(dir) => match strip_tilde(dir) {
+				Some("") => home(),
+				rest => Ok(home()?.join(rest.unwrap_or(dir))),
+			},
 		}
 	}
 
@@ -330,7 +332,8 @@ mod tests {
 		assert_eq!(dir("~/gh"), home.join("gh"));
 		assert_eq!(dir("~"), home);
 		assert_eq!(dir("gh"), home.join("gh"));
-		assert_eq!(dir("/srv/gh"), PathBuf::from("/srv/gh"));
+		let absolute = if cfg!(windows) { r"C:\srv\gh" } else { "/srv/gh" };
+		assert_eq!(dir(absolute), PathBuf::from(absolute));
 	}
 
 	#[test]

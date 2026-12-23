@@ -1,7 +1,7 @@
 use std::{
 	fs::{self, File},
 	io::{self, IsTerminal as _, Write},
-	path::Path,
+	path::{Path, is_separator},
 };
 
 use anyhow::{Context, Error, Result, bail};
@@ -12,6 +12,13 @@ use crossterm::{
 
 pub fn plural(n: usize, singular: &str, plural: &str) -> String {
 	if n == 1 { format!("1 {singular}") } else { format!("{n} {plural}") }
+}
+
+/// The part of `path` below the home directory if it starts with `~`, or `None` if it doesn't. On
+/// Windows the `~` can be followed by a backslash as well as a slash.
+pub fn strip_tilde(path: &str) -> Option<&str> {
+	let rest = path.strip_prefix('~')?;
+	(rest.is_empty() || rest.starts_with(is_separator)).then(|| rest.trim_start_matches(is_separator))
 }
 
 /// Writes `contents` to `path` through a temporary file beside it that's renamed into place, so a
@@ -159,6 +166,20 @@ mod tests {
 	use std::{env, path::PathBuf, process};
 
 	use super::*;
+
+	#[test]
+	fn strip_tilde_only_matches_a_whole_tilde_component() {
+		assert_eq!(strip_tilde("~"), Some(""));
+		assert_eq!(strip_tilde("~/"), Some(""));
+		assert_eq!(strip_tilde("~/gh/x"), Some("gh/x"));
+		assert_eq!(strip_tilde("~gh"), None);
+		assert_eq!(strip_tilde("/srv/~/gh"), None);
+	}
+
+	#[test]
+	fn strip_tilde_accepts_a_backslash_only_on_windows() {
+		assert_eq!(strip_tilde(r"~\gh"), cfg!(windows).then_some("gh"));
+	}
 
 	fn args(list: &[&str]) -> Vec<String> {
 		list.iter().map(ToString::to_string).collect()
