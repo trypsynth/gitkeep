@@ -288,7 +288,7 @@ impl Config {
 		if self.is_pinned(full_name) {
 			return false;
 		}
-		self.pinned.push(PinnedRepo { full_name: full_name.to_string(), id, submodules, wikis: false });
+		self.pinned.push(PinnedRepo { full_name: full_name.to_string(), id, submodules, wikis: false, fork: false });
 		true
 	}
 
@@ -320,9 +320,13 @@ impl Config {
 		}
 	}
 
-	/// Removes all pinned repos already covered by `tracked` and returns their full names.
+	/// Removes all pinned repos already covered by `tracked` and returns their full names. Forks are
+	/// only covered if the account includes them.
 	pub fn remove_pins_covered(&mut self, tracked: &TrackedAccount) -> Vec<String> {
-		self.pinned.extract_if(.., |p| tracked.covers(&p.full_name)).map(|p| p.full_name).collect()
+		self.pinned
+			.extract_if(.., |p| (tracked.forks || !p.fork) && tracked.covers(&p.full_name))
+			.map(|p| p.full_name)
+			.collect()
 	}
 }
 

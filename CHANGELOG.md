@@ -18,6 +18,7 @@
 - Fixed turning submodules on, such as with `gitkeep sync --submodules`, doing nothing for repos already cloned until their next push
 - `gitkeep add` with a URL that only names a host, such as `https://gitlab.com`, now says to name an account or repo instead of failing with an SSH error
 - Fixed `gitkeep login` tracking your GitHub account without asking when an account of the same name on another forge was tracked
+- Fixed adding a single fork of an account tracked without `--forks` doing nothing, and starred forks being skipped when their owner is tracked without `--forks`
 
 ## 0.5.0
 

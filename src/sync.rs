@@ -100,18 +100,19 @@ async fn run_all(opts: SyncOptions, verbosity: Verbosity) -> Result<()> {
              or run 'gitkeep login' to authenticate and auto-add your account."
 		);
 	}
-	let to_sync: Vec<&TrackedAccount> = config.track.iter().filter(|u| !u.frozen).collect();
-	if to_sync.is_empty() && config.pinned.is_empty() {
+	let items = items(&config, false);
+	if items.is_empty() {
 		println!("All tracked accounts are frozen. Use 'gitkeep sync <account>' to sync one anyway.");
 		return Ok(());
 	}
-	let pinned_to_sync = config
-		.pinned
-		.iter()
-		.filter(|p| !to_sync.iter().any(|t| t.covers(&p.full_name)))
-		.map(|p| Item::Pin(p.full_name.clone()));
-	let items: Vec<Item> = to_sync.iter().map(|&u| Item::Account(u.clone())).chain(pinned_to_sync).collect();
 	sync_all(&mut config, &items, opts, verbosity).await
+}
+
+/// Everything tracked, leaving out frozen accounts unless `frozen`. A single repo can be under a
+/// tracked account when it's a fork and the account doesn't include those.
+fn items(config: &Config, frozen: bool) -> Vec<Item> {
+	let accounts = config.track.iter().filter(|u| frozen || !u.frozen).cloned().map(Item::Account);
+	accounts.chain(config.pinned.iter().map(|p| Item::Pin(p.full_name.clone()))).collect()
 }
 
 /// Matches a `sync` argument against what's tracked. A repo inside a tracked account means that
@@ -229,18 +230,7 @@ async fn plan_items(
 pub async fn kept_repos() -> Result<HashSet<String>> {
 	let mut config = Config::load().context("Could not load config")?;
 	let archive_dir = config.archive_dir()?;
-	let items: Vec<Item> = config
-		.track
-		.iter()
-		.map(|u| Item::Account(u.clone()))
-		.chain(
-			config
-				.pinned
-				.iter()
-				.filter(|p| !config.track.iter().any(|u| u.covers(&p.full_name)))
-				.map(|p| Item::Pin(p.full_name.clone())),
-		)
-		.collect();
+	let items = items(&config, true);
 	let mut state = State::load()?;
 	let mut totals = Totals::default();
 	let mut sync_state = SyncState { state: &mut state, totals: &mut totals };
@@ -365,5 +355,15 @@ mod tests {
 		};
 		assert!(matches_target(&gitlab, "gitlab.example.com/grp/sub"));
 		assert!(!matches_target(&gitlab, "gitlab.other.com/grp/sub"));
+	}
+
+	#[test]
+	fn a_pin_under_a_tracked_account_is_synced_too() {
+		let mut config = Config::default();
+		config.add_account(None, "alice", AccountOptions::default());
+		config.pin_repo_with_options("alice/fork", None, None);
+		for frozen in [false, true] {
+			assert!(items(&config, frozen).iter().any(|i| matches!(i, Item::Pin(p) if p == "alice/fork")));
+		}
 	}
 }

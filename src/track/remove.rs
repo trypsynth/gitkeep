@@ -71,6 +71,9 @@ async fn remove_one(
 	if let Some(account) = account.cloned() {
 		config.remove_account(host, &account.name);
 		config.remove_exclusions_covered(&account);
+		for repo in config.remove_pins_covered(&TrackedAccount { forks: true, ..account.clone() }) {
+			println!("No longer tracking {repo}.");
+		}
 		let name = account.display_name();
 		let dir = archive_path(archive_root, &name);
 		if dir.exists() && deletion.ask(&format!("Delete local archive for {name}?"))? {
@@ -144,7 +147,7 @@ fn remove_untracked(
 		return Ok(false);
 	}
 	let as_account =
-		TrackedAccount { host: target.host.clone(), ..TrackedAccount::with_options(&target.path, false, false) };
+		TrackedAccount { host: target.host.clone(), ..TrackedAccount::with_options(&target.path, true, false) };
 	if !config.pinned.iter().any(|p| as_account.covers(&p.full_name)) {
 		let (parent, name) = parent_and_name(archive_root, key);
 		match find_dir_ignoring_case(&parent, name)? {
@@ -501,5 +504,17 @@ mod tests {
 		let kept = root.join("documents").exists() && archive.join("alice").exists();
 		fs::remove_dir_all(&root).unwrap();
 		assert!(kept && config.excluded.is_empty());
+	}
+
+	#[tokio::test]
+	async fn removing_an_account_drops_the_single_repos_under_it() {
+		let root = temp_dir();
+		let mut config = Config::default();
+		config.add_account(None, "alice", AccountOptions::default());
+		config.pin_repo_with_options("alice/fork", None, None);
+		config.pin_repo_with_options("bob/repo", None, None);
+		assert!(remove(&mut config, &root, "alice").await);
+		fs::remove_dir_all(&root).unwrap();
+		assert!(!config.is_pinned("alice/fork") && config.is_pinned("bob/repo"));
 	}
 }

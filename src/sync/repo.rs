@@ -89,7 +89,7 @@ impl Plan {
 		sync_state: &mut SyncState<'_>,
 	) {
 		for repo in repos {
-			if !self.planned.insert(repo.rel_dir.clone()) {
+			if self.planned.contains(&repo.rel_dir) {
 				continue;
 			}
 			let full_name = repo.full_name.as_str();
@@ -105,6 +105,8 @@ impl Plan {
 				sync_state.totals.excluded += 1;
 				continue;
 			}
+			// Only now, since a fork skipped for its owner may still be wanted as a pin or a starred repo.
+			self.planned.insert(repo.rel_dir.clone());
 			self.kept.insert(repo.rel_dir.clone());
 			let use_ssh = config.use_ssh_for(full_name);
 			let Some(url) = repo.clone_url(use_ssh) else {
@@ -612,5 +614,21 @@ mod tests {
 		let runs = [sync(false), sync(false), sync(true), sync(true)];
 		fs::remove_dir_all(&root).unwrap();
 		assert_eq!(runs, [(1, false), (0, false), (1, true), (0, true)]);
+	}
+
+	#[test]
+	fn a_starred_fork_is_planned_though_its_owner_is_tracked_without_forks() {
+		let config = Config::default();
+		let mut state = State::default();
+		let mut totals = Totals::default();
+		let mut sync_state = SyncState { state: &mut state, totals: &mut totals };
+		let root = Path::new("does-not-exist");
+		let ctx = SyncContext { archive_dir: root, opts: SyncOptions::default(), verbosity: Verbosity::Quiet, jobs: 1 };
+		let fork = || vec![RemoteRepo { fork: true, ..remote("alice/fork", None) }];
+		let mut plan = Plan::default();
+		plan.add(fork(), Wanted::default(), ctx, &config, &mut sync_state);
+		assert!(plan.jobs.is_empty());
+		plan.add(fork(), Wanted { forks: true, ..Wanted::default() }, ctx, &config, &mut sync_state);
+		assert_eq!(plan.jobs.len(), 1);
 	}
 }

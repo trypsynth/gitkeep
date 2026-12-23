@@ -114,6 +114,9 @@ pub struct PinnedRepo {
 	pub submodules: Option<bool>,
 	#[serde(default, skip_serializing_if = "is_false")]
 	pub wikis: bool,
+	/// Whether it's a fork, which tracking its owner only covers with `--forks`.
+	#[serde(default, skip_serializing_if = "is_false")]
+	pub fork: bool,
 }
 
 // Accepts both the legacy bare-string form (`pinned = ["user/repo"]`) and the current
@@ -136,11 +139,13 @@ impl<'de> Deserialize<'de> for PinnedRepo {
 				submodules: Option<bool>,
 				#[serde(default)]
 				wikis: bool,
+				#[serde(default)]
+				fork: bool,
 			},
 		}
 		Ok(match Repr::deserialize(deserializer)? {
-			Repr::Legacy(full_name) => Self { full_name, id: None, submodules: None, wikis: false },
-			Repr::Full { full_name, id, submodules, wikis } => Self { full_name, id, submodules, wikis },
+			Repr::Legacy(full_name) => Self { full_name, id: None, submodules: None, wikis: false, fork: false },
+			Repr::Full { full_name, id, submodules, wikis, fork } => Self { full_name, id, submodules, wikis, fork },
 		})
 	}
 }

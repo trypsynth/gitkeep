@@ -43,12 +43,28 @@ pub async fn add(targets: &[String], opts: AccountOptions) -> Result<Vec<AddedIt
 		}
 		resolved.push((target.host, item));
 	}
+	let (added, recorded) = record(&mut config, resolved, opts);
+	if changed || recorded {
+		config.save()?;
+	}
+	Ok(added)
+}
+
+/// Records resolved targets in the config. Returns what was added and whether the config changed.
+fn record(
+	config: &mut Config,
+	resolved: Vec<(Option<String>, Resolved)>,
+	opts: AccountOptions,
+) -> (Vec<AddedItem>, bool) {
+	let mut changed = false;
 	let mut added = Vec::new();
 	for (host, item) in resolved {
 		match item {
 			Resolved::Account(name) => {
 				changed |= config.add_account(host.as_deref(), &name, opts);
-				let tracked = TrackedAccount { host, ..TrackedAccount::with_options(&name, opts.forks, opts.frozen) };
+				// An account tracked before may include forks even if this command didn't ask for them.
+				let forks = config.track.iter().any(|u| u.host == host && u.name == name && u.forks);
+				let tracked = TrackedAccount { host, ..TrackedAccount::with_options(&name, forks, opts.frozen) };
 				// A repo given earlier in the same command is dropped here too, so it isn't synced twice.
 				for pin in config.remove_pins_covered(&tracked) {
 					println!("{pin} removed (now covered by {}).", tracked.display_name());
@@ -59,7 +75,9 @@ pub async fn add(targets: &[String], opts: AccountOptions) -> Result<Vec<AddedIt
 			}
 			Resolved::Repo(repo) => {
 				let key = repo.full_name;
-				if let Some(owner) = config.track.iter().find(|u| u.covers(&key)).map(TrackedAccount::display_name) {
+				// A fork of an account that leaves forks out needs a pin of its own.
+				let owner = config.track.iter().find(|u| u.covers(&key) && (u.forks || !repo.fork));
+				if let Some(owner) = owner.map(TrackedAccount::display_name) {
 					if let Some(restored) = config.include_repo(&key) {
 						println!("Now tracking {restored} again.");
 						changed = true;
@@ -85,6 +103,7 @@ pub async fn add(targets: &[String], opts: AccountOptions) -> Result<Vec<AddedIt
 					config.pin_repo_with_options(&key, repo.id, opts.submodules);
 					if let Some(pin) = config.pinned.iter_mut().find(|p| p.full_name == key) {
 						pin.wikis = opts.wikis;
+						pin.fork = repo.fork;
 					}
 					println!("Now tracking {key}.");
 					added.push(AddedItem::Pin(key));
@@ -93,10 +112,7 @@ pub async fn add(targets: &[String], opts: AccountOptions) -> Result<Vec<AddedIt
 			}
 		}
 	}
-	if changed {
-		config.save()?;
-	}
-	Ok(added)
+	(added, changed)
 }
 
 /// Records which forge `target`'s host runs the first time something is added from it, and points
@@ -150,4 +166,49 @@ async fn register_host(config: &mut Config, target: &mut Target) -> Result<bool>
 	};
 	config.hosts.insert(host, HostConfig { kind, token: None, use_ssh, ssh_alias: None });
 	Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use crate::forge::RemoteRepo;
+
+	fn repo(name: &str, fork: bool) -> (Option<String>, Resolved) {
+		let repo = RemoteRepo {
+			full_name: name.into(),
+			rel_dir: name.into(),
+			id: None,
+			pushed_at: None,
+			fork,
+			has_wiki: false,
+			clone_url: None,
+			ssh_url: None,
+		};
+		(None, Resolved::Repo(repo))
+	}
+
+	fn account(name: &str) -> (Option<String>, Resolved) {
+		(None, Resolved::Account(name.into()))
+	}
+
+	#[test]
+	fn a_fork_of_an_account_tracked_without_forks_is_pinned() {
+		let mut config = Config::default();
+		config.add_account(None, "alice", AccountOptions::default());
+		config.exclude_repo("alice/fork");
+		let targets = vec![repo("alice/fork", true), repo("alice/own", false)];
+		let (added, _) = record(&mut config, targets, AccountOptions::default());
+		assert_eq!(added, [AddedItem::Pin("alice/fork".into())]);
+		assert!(config.is_pinned("alice/fork") && !config.is_excluded("alice/fork"));
+	}
+
+	#[test]
+	fn tracking_an_account_keeps_pinned_forks_until_it_includes_forks() {
+		let mut config = Config::default();
+		let targets = vec![repo("alice/fork", true), repo("alice/own", false), account("alice")];
+		record(&mut config, targets, AccountOptions::default());
+		assert!(config.is_pinned("alice/fork") && !config.is_pinned("alice/own"));
+		record(&mut config, vec![account("alice")], AccountOptions { forks: true, ..AccountOptions::default() });
+		assert!(config.pinned.is_empty());
+	}
 }

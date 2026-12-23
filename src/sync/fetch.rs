@@ -243,6 +243,10 @@ pub fn sync_one_pinned(
 		pin.id = repo.id;
 		config_changed = true;
 	}
+	if let Some(pin) = config.pinned.iter_mut().find(|p| p.full_name == repo.full_name && p.fork != repo.fork) {
+		pin.fork = repo.fork;
+		config_changed = true;
+	}
 	let wikis = config.pinned.iter().any(|p| p.full_name == repo.full_name && p.wikis);
 	plan.add(vec![repo], Wanted { forks: true, wikis, submodules: use_submodules }, ctx, config, sync_state);
 	config_changed
