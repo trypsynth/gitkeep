@@ -1,9 +1,10 @@
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt as _;
 use std::{
+	env::home_dir,
 	fs::{self, File},
 	io::{self, IsTerminal as _, Write},
-	path::{Path, is_separator},
+	path::{Path, PathBuf, is_separator},
 };
 
 use anyhow::{Context, Error, Result, bail};
@@ -14,6 +15,11 @@ use crossterm::{
 
 pub fn plural(n: usize, singular: &str, plural: &str) -> String {
 	if n == 1 { format!("1 {singular}") } else { format!("{n} {plural}") }
+}
+
+/// The user's home directory.
+pub fn home() -> Result<PathBuf> {
+	home_dir().filter(|home| !home.as_os_str().is_empty()).context("Could not find your home directory")
 }
 
 /// The part of `path` below the home directory if it starts with `~`, or `None` if it doesn't. On
@@ -164,7 +170,7 @@ fn prompt<T: Copy>(
 
 #[cfg(test)]
 mod tests {
-	use std::{env, path::PathBuf, process};
+	use std::{env, process};
 
 	use super::*;
 

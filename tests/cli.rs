@@ -1,5 +1,5 @@
-//! Runs the real binary against a throwaway home folder. Unix only: Windows finds the home folder
-//! without looking at the environment, so these would touch your real config there.
+//! Runs the real binary against a throwaway home folder. Unix only, since they set `HOME` and stand
+//! in shell scripts for programs like git.
 #![cfg(unix)]
 
 use std::{

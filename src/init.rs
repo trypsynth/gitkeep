@@ -1,11 +1,10 @@
 use std::path::{self, Path};
 
 use anyhow::{Context, Result};
-use dirs::home_dir;
 
 use crate::{
 	config::Config,
-	utils::{ask, confirm, strip_tilde},
+	utils::{ask, confirm, home, strip_tilde},
 };
 
 pub fn run() -> Result<()> {
@@ -19,7 +18,7 @@ pub fn run() -> Result<()> {
 		}
 	}
 	let default_archive = config.archive_dir.clone().unwrap_or_else(|| {
-		home_dir().map_or_else(|| "~/gitkeep".to_string(), |h| h.join("gitkeep").to_string_lossy().into_owned())
+		home().map_or_else(|_| "~/gitkeep".to_string(), |h| h.join("gitkeep").to_string_lossy().into_owned())
 	});
 	let archive_dir = Some(ask("Archive directory", Some(&default_archive))?).filter(|s| !s.is_empty());
 	config.archive_dir = archive_dir.map(|dir| resolve_archive_dir(&dir)).transpose()?;

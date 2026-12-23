@@ -6,11 +6,10 @@ use std::{
 
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
-use dirs::home_dir;
 use serde::{Deserialize, Serialize};
 use toml::{from_str, to_string_pretty};
 
-use crate::utils::write_atomic;
+use crate::utils::{home, write_atomic};
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct State {
@@ -32,8 +31,7 @@ pub struct RepoState {
 
 impl State {
 	pub fn path() -> Result<PathBuf> {
-		let home = home_dir().context("Could not find your home directory")?;
-		Ok(home.join(".gitkeep_state.toml"))
+		Ok(home()?.join(".gitkeep_state.toml"))
 	}
 
 	pub fn load() -> Result<Self> {

@@ -6,7 +6,6 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use dirs::home_dir;
 use octocrab::Octocrab;
 use serde::{Deserialize, Serialize};
 use toml::{from_str, to_string_pretty};
@@ -20,7 +19,7 @@ pub use self::{
 };
 use crate::{
 	forge::{Forge, ForgeKind, Forgejo, GitHub, GitLab, Gitolite, PlainGit, Target, client, display_name, split_host},
-	utils::{strip_tilde, write_atomic},
+	utils::{home, strip_tilde, write_atomic},
 };
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -57,8 +56,7 @@ pub struct Config {
 
 impl Config {
 	pub fn path() -> Result<PathBuf> {
-		let home = home_dir().context("Could not find your home directory")?;
-		Ok(home.join(".gitkeep.toml"))
+		Ok(home()?.join(".gitkeep.toml"))
 	}
 
 	pub fn load() -> Result<Self> {
@@ -111,7 +109,6 @@ impl Config {
 	}
 
 	pub fn archive_dir(&self) -> Result<PathBuf> {
-		let home = || home_dir().context("Could not find your home directory");
 		match self.archive_dir.as_deref() {
 			None => Ok(home()?.join("gitkeep")),
 			// Relative paths are relative to home, not the current directory; joining an absolute
@@ -328,7 +325,7 @@ mod tests {
 
 	#[test]
 	fn archive_dir_resolves_tilde_and_relative_paths_against_home() {
-		let home = home_dir().unwrap();
+		let home = home().unwrap();
 		let dir = |d: &str| Config { archive_dir: Some(d.into()), ..Config::default() }.archive_dir().unwrap();
 		assert_eq!(dir("~/gh"), home.join("gh"));
 		assert_eq!(dir("~"), home);
