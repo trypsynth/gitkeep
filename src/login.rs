@@ -30,7 +30,7 @@ pub async fn run() -> Result<()> {
 	println!("Authenticated as {}.", user.login);
 	let mut config = Config::load()?;
 	config.token = Some(token);
-	let already_tracked = config.track.iter().any(|u| u.name.eq_ignore_ascii_case(&user.login));
+	let already_tracked = is_tracked(&config, &user.login);
 	let newly_tracked = !already_tracked && confirm(&format!("Track your own account ({})?", user.login), true)?;
 	if already_tracked || newly_tracked {
 		config.add_account(None, &user.login, AccountOptions::default());
@@ -41,4 +41,23 @@ pub async fn run() -> Result<()> {
 		return Ok(());
 	}
 	sync::run_added(&[AddedItem::Account(user.login)]).await
+}
+
+/// Whether the GitHub account `login` is tracked.
+fn is_tracked(config: &Config, login: &str) -> bool {
+	config.track.iter().any(|u| u.host.is_none() && u.name.eq_ignore_ascii_case(login))
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn an_account_of_the_same_name_on_another_forge_does_not_count_as_tracked() {
+		let mut config = Config::default();
+		config.add_account(Some("gitlab.example.com"), "alice", AccountOptions::default());
+		assert!(!is_tracked(&config, "alice"));
+		config.add_account(None, "Alice", AccountOptions::default());
+		assert!(is_tracked(&config, "alice"));
+	}
 }
