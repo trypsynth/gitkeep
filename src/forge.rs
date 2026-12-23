@@ -104,6 +104,17 @@ pub fn wiki_url(url: &str) -> String {
 impl Forge {
 	/// Resolves an `add` target path (the part after the host) to an account or a single repo.
 	pub async fn resolve(&self, path: &str) -> Result<Resolved> {
+		if path.is_empty() {
+			let host = match self {
+				Self::GitHub(_) => "github.com",
+				Self::GitLab(f) => f.host(),
+				Self::Forgejo(f) => f.host(),
+				// Gitolite can list a whole server, and plain git explains why it can't.
+				Self::Gitolite(f) => return f.resolve(path).await,
+				Self::Plain(f) => return f.resolve(path).await,
+			};
+			bail!("The whole of {host} can't be tracked. Name an account or repo, as in https://{host}/someone.");
+		}
 		match self {
 			Self::GitHub(f) => f.resolve(path).await,
 			Self::GitLab(f) => f.resolve(path).await,
@@ -186,6 +197,12 @@ impl Target {
 			let host = (host != "github.com").then_some(host);
 			return Self { host, path, ssh_alias: None };
 		}
+		if let Some(host) = strip_scheme(arg).map(|rest| rest.trim_end_matches('/'))
+			&& !host.is_empty()
+			&& !host.contains('/')
+		{
+			return Self::whole_host(host);
+		}
 		// GitHub names never contain a colon, and a host's only appears before a port, as in
 		// `host:8443/grp`, so this can't be mistaken for either.
 		if let Some((alias, path)) = arg.split_once(':')
@@ -205,11 +222,14 @@ impl Target {
 		match split_host(arg) {
 			Some((host, path)) => Self { host: Some(host.to_lowercase()), path: path.to_string(), ssh_alias: None },
 			// A bare host, since GitHub names can't contain dots: everything on it.
-			None if arg.contains('.') && !arg.contains('/') => {
-				Self { host: Some(arg.to_lowercase()), path: String::new(), ssh_alias: None }
-			}
+			None if arg.contains('.') && !arg.contains('/') => Self::whole_host(arg),
 			None => Self { host: None, path: arg.to_string(), ssh_alias: None },
 		}
+	}
+
+	fn whole_host(host: &str) -> Self {
+		let host = host.to_lowercase();
+		Self { host: (host != "github.com").then_some(host), path: String::new(), ssh_alias: None }
 	}
 
 	/// The target's key in the config and in output: `path` on GitHub, `host/path` elsewhere, or just
@@ -241,11 +261,14 @@ pub async fn ssh_hostname(alias: &str) -> Result<String> {
 	Ok(host)
 }
 
+fn strip_scheme(url: &str) -> Option<&str> {
+	url.strip_prefix("https://").or_else(|| url.strip_prefix("http://"))
+}
+
 /// Parses an `https://host/path` (or `http://`) argument into `(host, path)`, trimming trailing
 /// slashes and a `.git` suffix. Returns `None` for non-URL arguments.
 fn parse_url(arg: &str) -> Option<(String, String)> {
-	let rest = arg.strip_prefix("https://").or_else(|| arg.strip_prefix("http://"))?;
-	let (host, path) = rest.split_once('/')?;
+	let (host, path) = strip_scheme(arg)?.split_once('/')?;
 	let path = path.trim_end_matches('/');
 	let path = path.strip_suffix(".git").unwrap_or(path).trim_end_matches('/');
 	if host.is_empty() || path.is_empty() {
@@ -377,5 +400,18 @@ mod tests {
 	fn target_key_prefixes_host() {
 		assert_eq!(target(None, "alice/repo").key(), "alice/repo");
 		assert_eq!(target(Some("gitlab.com"), "grp/proj").key(), "gitlab.com/grp/proj");
+	}
+
+	#[tokio::test]
+	async fn a_url_of_a_whole_host_means_the_host() {
+		for url in ["https://GitLab.com", "https://gitlab.com/", "http://gitlab.com"] {
+			assert_eq!(Target::parse(url), target(Some("gitlab.com"), ""), "{url}");
+		}
+		for url in ["https://github.com", "https://github.com/", "github.com"] {
+			assert_eq!(Target::parse(url), target(None, ""), "{url}");
+		}
+		let forge = Forge::GitLab(GitLab::new("gitlab.invalid", None).unwrap());
+		let error = forge.resolve("").await.err().unwrap().to_string();
+		assert!(error.contains("whole of gitlab.invalid"), "{error}");
 	}
 }
