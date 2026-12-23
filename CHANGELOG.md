@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.2
 
 - Fixed a temporary GitHub error letting a stranger's repo replace a single repo of yours whose old name they took over
 - Failing to look up a single GitHub repo now says why, such as a rate limit
