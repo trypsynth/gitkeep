@@ -2,21 +2,36 @@ use std::collections::HashSet;
 
 use anyhow::{Context, Result, anyhow, bail};
 use chrono::{DateTime, Utc};
-use octocrab::{Error as OctocrabError, Octocrab, Page, models::Repository};
+use octocrab::{Error as OctocrabError, Octocrab, Page};
 use serde::{Deserialize, de::DeserializeOwned};
 use tokio::sync::OnceCell;
 
 use super::{AccountRepos, Extras, RemoteRepo, Resolved, http::describe};
 
+/// A repo as GitHub's REST API returns it, reduced to what gitkeep needs.
+#[derive(Clone, Deserialize)]
+struct Repository {
+	id: u64,
+	full_name: String,
+	owner: Owner,
+	#[serde(default)]
+	fork: bool,
+	#[serde(default)]
+	has_wiki: bool,
+	pushed_at: Option<DateTime<Utc>>,
+	clone_url: Option<String>,
+	ssh_url: Option<String>,
+}
+
 #[derive(Deserialize)]
 struct Gist {
 	id: String,
 	updated_at: Option<DateTime<Utc>>,
-	owner: Option<GistOwner>,
+	owner: Option<Owner>,
 }
 
-#[derive(Deserialize)]
-struct GistOwner {
+#[derive(Clone, Deserialize)]
+struct Owner {
 	login: String,
 }
 
@@ -72,9 +87,9 @@ impl GitHub {
 		let AccountInfo { login, id, account_type } =
 			account.with_context(|| format!("Could not find '{name}' on GitHub"))?;
 		let repos = match (account_type == "Organization", self.authenticated) {
-			(true, true) => self.fetch_org(&login).await?.iter().map(|r| remote_repo(r, &login)).collect(),
+			(true, true) => self.fetch_org(&login).await?.into_iter().map(remote_repo).collect(),
 			(false, true) => self.fetch_with_token(&login).await?,
-			(_, false) => self.fetch_public(&login).await?.iter().map(|r| remote_repo(r, &login)).collect(),
+			(_, false) => self.fetch_public(&login).await?.into_iter().map(remote_repo).collect(),
 		};
 		let starred = if extras.stars { self.fetch_starred(&login).await? } else { Vec::new() };
 		let gists = if extras.gists { self.fetch_gists(&login).await? } else { Vec::new() };
@@ -84,10 +99,11 @@ impl GitHub {
 	/// `username`'s gists. With a token, `/gists` also has the token owner's secret ones, which the
 	/// public listing leaves out, so both are fetched and merged when the token belongs to them.
 	async fn fetch_gists(&self, username: &str) -> Result<Vec<RemoteRepo>> {
-		let mut gists = self.all_gists(&format!("/users/{username}/gists"), username).await?;
+		let mut gists =
+			self.list::<Gist>(format!("/users/{username}/gists"), &format!("the gists of {username}")).await?;
 		if self.authenticated {
 			let seen: HashSet<String> = gists.iter().map(|g| g.id.clone()).collect();
-			let own = self.all_gists("/gists", username).await?.into_iter().filter(|g| {
+			let own = self.list::<Gist>("/gists".to_string(), "your gists").await?.into_iter().filter(|g| {
 				g.owner.as_ref().is_some_and(|o| o.login.eq_ignore_ascii_case(username)) && !seen.contains(&g.id)
 			});
 			gists.extend(own);
@@ -95,51 +111,24 @@ impl GitHub {
 		Ok(gists.iter().map(|g| gist_repo(g, username)).collect())
 	}
 
-	async fn all_gists(&self, route: &str, username: &str) -> Result<Vec<Gist>> {
-		let page: Page<Gist> = self
-			.client
-			.get(route, Some(&[("per_page", 100)]))
-			.await
-			.with_context(|| format!("Could not fetch the gists of {username}"))?;
-		self.client.all_pages(page).await.with_context(|| format!("Could not retrieve all gist pages for {username}"))
-	}
-
 	/// The repos `username` has starred, each stored under its own owner.
 	pub async fn fetch_starred(&self, username: &str) -> Result<Vec<RemoteRepo>> {
-		let page: Page<Repository> = self
-			.client
-			.get(format!("/users/{username}/starred"), Some(&[("per_page", 100)]))
-			.await
-			.with_context(|| format!("Could not fetch the repositories {username} starred"))?;
-		let repos = self
-			.client
-			.all_pages(page)
-			.await
-			.with_context(|| format!("Could not retrieve all starred repository pages for {username}"))?;
-		Ok(repos
-			.iter()
-			.map(|r| {
-				let owner = r.owner.as_ref().map_or_else(|| username.to_string(), |o| o.login.clone());
-				remote_repo(r, &owner)
-			})
-			.collect())
+		let what = format!("the repos {username} starred");
+		let repos = self.list(format!("/users/{username}/starred"), &what).await?;
+		Ok(repos.into_iter().map(remote_repo).collect())
 	}
 
 	/// Fetches one repo by `owner/repo`, or by its stable `id` if it or its owner was renamed, even if
 	/// another repo has the name now. `None` if neither finds it.
 	pub async fn repo(&self, path: &str, id: Option<u64>) -> Result<Option<RemoteRepo>> {
-		let Some((owner, name)) = path.split_once('/') else { return Ok(None) };
-		let mut repo: Option<Repository> = self.find(format!("/repos/{owner}/{name}")).await?;
+		let mut repo: Option<Repository> = self.find(format!("/repos/{path}")).await?;
 		if let Some(id) = id
-			&& repo.as_ref().is_none_or(|r| r.id.into_inner() != id)
+			&& repo.as_ref().is_none_or(|r| r.id != id)
 			&& let Some(original) = self.find(format!("/repositories/{id}")).await?
 		{
 			repo = Some(original);
 		}
-		Ok(repo.map(|r| {
-			let owner = r.full_name.as_deref().and_then(|f| f.split_once('/')).map_or(owner, |(o, _)| o).to_string();
-			remote_repo(&r, &owner)
-		}))
+		Ok(repo.map(remote_repo))
 	}
 
 	/// Fetches `route`, or `None` if nothing is there: it's missing (404), blocked for legal reasons
@@ -157,73 +146,46 @@ impl GitHub {
 		}
 	}
 
+	/// Fetches every page of the list at `route`. `what` names it in errors.
+	async fn list<T: DeserializeOwned>(&self, route: String, what: &str) -> Result<Vec<T>> {
+		let fetch = async {
+			let page: Page<T> = self.client.get(route, Some(&[("per_page", 100)])).await?;
+			self.client.all_pages(page).await
+		};
+		fetch.await.map_err(|e| anyhow!("Could not fetch {what}: GitHub: {}", describe(&e)))
+	}
+
 	/// An account's public repos plus any others of its that the token can see.
 	async fn fetch_with_token(&self, username: &str) -> Result<Vec<RemoteRepo>> {
 		let (public, accessible) = tokio::try_join!(self.fetch_public(username), self.fetch_accessible())?;
-		let owned =
-			accessible.iter().filter(|r| r.owner.as_ref().is_some_and(|o| o.login.eq_ignore_ascii_case(username)));
+		let owned = accessible.iter().filter(|r| r.owner.login.eq_ignore_ascii_case(username)).cloned();
 		let mut seen = HashSet::new();
-		Ok(public.iter().chain(owned).filter(|r| seen.insert(r.id)).map(|r| remote_repo(r, username)).collect())
+		Ok(public.into_iter().chain(owned).filter(|r| seen.insert(r.id)).map(remote_repo).collect())
 	}
 
 	async fn fetch_accessible(&self) -> Result<&Vec<Repository>> {
-		self.accessible
-			.get_or_try_init(|| async {
-				let page = self
-					.client
-					.current()
-					.list_repos_for_authenticated_user()
-					.per_page(100u8)
-					.send()
-					.await
-					.context("Could not fetch your repositories from GitHub")?;
-				self.client.all_pages(page).await.context("Could not retrieve all repository pages")
-			})
-			.await
+		self.accessible.get_or_try_init(|| self.list("/user/repos".to_string(), "the repos your token can see")).await
 	}
 
 	async fn fetch_org(&self, org: &str) -> Result<Vec<Repository>> {
-		let page = self
-			.client
-			.orgs(org)
-			.list_repos()
-			.per_page(100u8)
-			.send()
-			.await
-			.with_context(|| format!("Could not fetch repositories for org {org}"))?;
-		self.client
-			.all_pages(page)
-			.await
-			.with_context(|| format!("Could not retrieve all repository pages for org {org}"))
+		self.list(format!("/orgs/{org}/repos"), &format!("the repos of {org}")).await
 	}
 
 	async fn fetch_public(&self, username: &str) -> Result<Vec<Repository>> {
-		let page = self
-			.client
-			.users(username)
-			.repos()
-			.per_page(100u8)
-			.send()
-			.await
-			.with_context(|| format!("Could not fetch public repositories for {username}"))?;
-		self.client
-			.all_pages(page)
-			.await
-			.with_context(|| format!("Could not retrieve all repository pages for {username}"))
+		self.list(format!("/users/{username}/repos"), &format!("the public repos of {username}")).await
 	}
 }
 
-/// Converts an octocrab repo, stored under `owner` (the account's canonical login).
-fn remote_repo(repo: &Repository, owner: &str) -> RemoteRepo {
+fn remote_repo(repo: Repository) -> RemoteRepo {
 	RemoteRepo {
-		full_name: repo.full_name.clone().unwrap_or_else(|| format!("{owner}/{}", repo.name)),
-		rel_dir: format!("{owner}/{}", repo.name),
-		id: Some(repo.id.into_inner()),
+		rel_dir: repo.full_name.clone(),
+		full_name: repo.full_name,
+		id: Some(repo.id),
 		pushed_at: repo.pushed_at,
-		fork: repo.fork.unwrap_or(false),
-		has_wiki: repo.has_wiki.unwrap_or(false),
-		clone_url: repo.clone_url.as_ref().map(ToString::to_string),
-		ssh_url: repo.ssh_url.clone(),
+		fork: repo.fork,
+		has_wiki: repo.has_wiki,
+		clone_url: repo.clone_url,
+		ssh_url: repo.ssh_url,
 	}
 }
 
@@ -264,14 +226,7 @@ mod tests {
 	};
 
 	fn repo_json(id: u64, owner: &str, name: &str) -> String {
-		format!(
-			r#"{{"id":{id},"name":"{name}","full_name":"{owner}/{name}","url":"https://api.github.com/repos/{owner}/{name}",
-			"owner":{{"login":"{owner}","id":1,"node_id":"x","avatar_url":"https://a.test/a","gravatar_id":"",
-			"url":"https://a.test/u","html_url":"https://a.test/h","followers_url":"https://a.test/f",
-			"following_url":"https://a.test/f","gists_url":"https://a.test/g","starred_url":"https://a.test/s",
-			"subscriptions_url":"https://a.test/s","organizations_url":"https://a.test/o","repos_url":"https://a.test/r",
-			"events_url":"https://a.test/e","received_events_url":"https://a.test/r","type":"User","site_admin":false}}}}"#
-		)
+		format!(r#"{{"id":{id},"full_name":"{owner}/{name}","owner":{{"login":"{owner}"}},"pushed_at":null}}"#)
 	}
 
 	/// Serves canned GitHub responses on a local port, counting requests for the token's repo list.
