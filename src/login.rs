@@ -4,6 +4,8 @@ use open::that as open_in_browser;
 
 use crate::{
 	config::{AccountOptions, Config},
+	sync,
+	track::AddedItem,
 	utils::{ask, confirm},
 };
 
@@ -29,10 +31,14 @@ pub async fn run() -> Result<()> {
 	let mut config = Config::load()?;
 	config.token = Some(token);
 	let already_tracked = config.track.iter().any(|u| u.name.eq_ignore_ascii_case(&user.login));
-	if already_tracked || confirm(&format!("Track your own account ({})?", user.login), true)? {
+	let newly_tracked = !already_tracked && confirm(&format!("Track your own account ({})?", user.login), true)?;
+	if already_tracked || newly_tracked {
 		config.add_account(None, &user.login, AccountOptions::default());
 	}
 	config.save()?;
 	println!("Token saved to {}.", Config::path()?.display());
-	Ok(())
+	if !newly_tracked || config.no_sync {
+		return Ok(());
+	}
+	sync::run_added(&[AddedItem::Account(user.login)]).await
 }

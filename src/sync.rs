@@ -127,8 +127,8 @@ fn classify(config: &Config, arg: &str) -> Option<Item> {
 	config.track.iter().find(|u| u.covers(&key)).filter(|_| !config.is_excluded(&key)).cloned().map(Item::Account)
 }
 
-/// Syncs what `gitkeep add` just added, as one run with one summary. `add` has already saved any
-/// `--forks` or submodules choice to the config, so no per-run options are needed.
+/// Syncs what `gitkeep add` or `gitkeep login` just added, as one run with one summary. `add` has
+/// already saved any `--forks` or submodules choice to the config, so no per-run options are needed.
 pub async fn run_added(added: &[AddedItem]) -> Result<()> {
 	let mut config = Config::load().context("Could not load config")?;
 	let tracked = |name: &str| config.track.iter().find(|u| matches_target(u, name)).cloned();
