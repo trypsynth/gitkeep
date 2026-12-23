@@ -1,3 +1,5 @@
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt as _;
 use std::{
 	fs::{self, File},
 	io::{self, IsTerminal as _, Write},
@@ -23,7 +25,7 @@ pub fn strip_tilde(path: &str) -> Option<&str> {
 
 /// Writes `contents` to `path` through a temporary file beside it that's renamed into place, so a
 /// crash or a full disk leaves the old file whole instead of truncated. A symlinked `path` is
-/// written through to its target, and the old file's permissions are kept.
+/// written through to its target. Only the owner can read the result, since the config holds tokens.
 pub fn write_atomic(path: &Path, contents: &str) -> io::Result<()> {
 	let path = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
 	let mut tmp_name = path.file_name().unwrap_or_default().to_owned();
@@ -31,9 +33,8 @@ pub fn write_atomic(path: &Path, contents: &str) -> io::Result<()> {
 	let tmp = path.with_file_name(tmp_name);
 	let write = || {
 		let mut file = File::create(&tmp)?;
-		if let Ok(meta) = fs::metadata(&path) {
-			file.set_permissions(meta.permissions())?;
-		}
+		#[cfg(unix)]
+		file.set_permissions(fs::Permissions::from_mode(0o600))?;
 		file.write_all(contents.as_bytes())?;
 		file.sync_all()?;
 		fs::rename(&tmp, &path)
@@ -239,19 +240,17 @@ mod tests {
 
 	#[cfg(unix)]
 	#[test]
-	fn write_atomic_keeps_permissions_and_symlinks() {
-		use std::os::unix::fs::{PermissionsExt as _, symlink};
+	fn write_atomic_writes_through_symlinks() {
+		use std::os::unix::fs::symlink;
 
 		let dir = temp_dir("unix");
 		let target = dir.join("real.toml");
 		let link = dir.join("link.toml");
 		fs::write(&target, "old").unwrap();
-		fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).unwrap();
 		symlink(&target, &link).unwrap();
 		write_atomic(&link, "new").unwrap();
 		assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
 		assert_eq!(fs::read_to_string(&target).unwrap(), "new");
-		assert_eq!(fs::metadata(&target).unwrap().permissions().mode() & 0o777, 0o600);
 		fs::remove_dir_all(&dir).unwrap();
 	}
 
@@ -268,5 +267,21 @@ mod tests {
 	#[test]
 	fn plural_uses_plural_for_many() {
 		assert_eq!(plural(5, "repo", "repos"), "5 repos");
+	}
+
+	#[cfg(unix)]
+	#[test]
+	fn write_atomic_keeps_files_private_to_their_owner() {
+		let dir = temp_dir("private");
+		let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+		let new = dir.join("new.toml");
+		write_atomic(&new, "token").unwrap();
+		let old = dir.join("old.toml");
+		fs::write(&old, "token").unwrap();
+		fs::set_permissions(&old, fs::Permissions::from_mode(0o644)).unwrap();
+		write_atomic(&old, "token").unwrap();
+		let modes = (mode(&new), mode(&old));
+		fs::remove_dir_all(&dir).unwrap();
+		assert_eq!(modes, (0o600, 0o600));
 	}
 }
