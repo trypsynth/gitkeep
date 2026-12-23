@@ -1,6 +1,6 @@
 use std::{
 	fs,
-	path::{Path, PathBuf},
+	path::{Component, Path, PathBuf},
 };
 
 use anyhow::Result;
@@ -53,6 +53,10 @@ async fn remove_one(
 	deletion: &mut Deletion,
 ) -> Result<bool> {
 	let key = target.key();
+	if !stays_in_archive(&key) {
+		println!("'{key}' isn't an account or repo name.");
+		return Ok(false);
+	}
 	let host = target.host.as_deref();
 	let account = config.track.iter().find(|u| u.host.as_deref() == host && u.name.eq_ignore_ascii_case(&target.path));
 	if let Some(account) = account.cloned() {
@@ -80,6 +84,14 @@ async fn remove_one(
 		return Ok(false);
 	}
 	remove_untracked(config, archive_root, &key, target, deletion)
+}
+
+/// Whether every part of `key` names a folder, unlike `..`, which would point outside the archive.
+fn stays_in_archive(key: &str) -> bool {
+	key.split('/').all(|part| {
+		let mut components = Path::new(part).components();
+		matches!((components.next(), components.next()), (Some(Component::Normal(_)), None))
+	})
 }
 
 /// Why `key` is archived even though it isn't tracked itself, and what stops that: it's a gist of
@@ -462,5 +474,23 @@ mod tests {
 		let root = temp_dir().join("does-not-exist");
 		let found = find_dir_ignoring_case(&root, "alice").unwrap();
 		assert_eq!(found, None);
+	}
+
+	#[tokio::test]
+	async fn remove_never_leaves_the_archive() {
+		let root = temp_dir();
+		let archive = root.join("archive");
+		fs::create_dir_all(archive.join("alice")).unwrap();
+		fs::create_dir_all(root.join("documents")).unwrap();
+		let mut config = Config::default();
+		config.add_account(None, "alice", AccountOptions::default());
+		for target in
+			["../documents", "..", "alice/../../documents", "alice/..", "https://host.example/../../documents"]
+		{
+			assert!(!remove(&mut config, &archive, target).await, "{target}");
+		}
+		let kept = root.join("documents").exists() && archive.join("alice").exists();
+		fs::remove_dir_all(&root).unwrap();
+		assert!(kept && config.excluded.is_empty());
 	}
 }
