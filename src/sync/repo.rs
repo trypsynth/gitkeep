@@ -631,4 +631,41 @@ mod tests {
 		plan.add(fork(), Wanted { forks: true, ..Wanted::default() }, ctx, &config, &mut sync_state);
 		assert_eq!(plan.jobs.len(), 1);
 	}
+
+	#[test]
+	fn a_force_push_is_never_merged_into_the_old_history() {
+		let root = env::temp_dir().join(format!("gitkeep-force-push-test-{}", process::id()));
+		let source = root.join("source");
+		let repo_dir = root.join("repo");
+		fs::create_dir_all(&source).unwrap();
+		let git = |dir: &Path, args: &[&str]| {
+			let identity = ["-c", "user.name=t", "-c", "user.email=t@t"];
+			let output = Command::new("git").args(identity).args(args).current_dir(dir).output().unwrap();
+			assert!(output.status.success(), "{output:?}");
+			String::from_utf8(output.stdout).unwrap()
+		};
+		git(&source, &["init", "-q"]);
+		git(&source, &["commit", "-q", "--allow-empty", "-m", "base"]);
+		git(&source, &["commit", "-q", "--allow-empty", "-m", "old"]);
+		let job = |kind: JobKind| Job {
+			full_name: "owner/repo".to_string(),
+			id: None,
+			pushed_at: None,
+			url: source.to_string_lossy().into_owned(),
+			repo_dir: repo_dir.clone(),
+			kind,
+			submodules: false,
+			wiki: false,
+		};
+		run_job(&job(JobKind::Clone), Verbosity::Quiet);
+		for setting in [["pull.rebase", "false"], ["user.name", "t"], ["user.email", "t@t"]] {
+			git(&repo_dir, &["config", setting[0], setting[1]]);
+		}
+		git(&source, &["commit", "-q", "--allow-empty", "--amend", "-m", "new"]);
+		let outcome = run_job(&job(JobKind::Pull), Verbosity::Quiet);
+		let log = |dir: &Path| git(dir, &["log", "--format=%H"]);
+		let same = log(&source) == log(&repo_dir);
+		fs::remove_dir_all(&root).unwrap();
+		assert!(same && matches!(outcome, Outcome::Cloned { .. }));
+	}
 }

@@ -29,9 +29,11 @@ pub enum PullOutcome {
 	Failed(Error),
 }
 
+/// Pulls, whatever the user's `pull.*` settings say about diverged histories: a rewritten upstream is
+/// `Fatal`, rather than merged with the old history.
 pub fn git_pull(repo_dir: &Path, verbosity: Verbosity) -> PullOutcome {
 	let head_before = git_head(repo_dir);
-	let output = match git().arg("pull").current_dir(repo_dir).output() {
+	let output = match git().args(["pull", "--no-rebase", "--ff-only"]).current_dir(repo_dir).output() {
 		Ok(out) => out,
 		Err(e) => {
 			return PullOutcome::Failed(
