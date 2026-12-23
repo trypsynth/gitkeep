@@ -63,14 +63,15 @@ impl GitHub {
 	}
 
 	/// Lists an account's repos, plus the repos it starred and its gists if `extras` asks. If the
-	/// name no longer resolves, the stored `id` is tried, since it still finds the account after any
-	/// number of renames; the returned name is the current login.
+	/// name no longer resolves, or someone else has taken it, the stored `id` is tried, since it
+	/// still finds the account after any number of renames; the returned name is the current login.
 	pub async fn account(&self, name: &str, id: Option<u64>, extras: Extras) -> Result<AccountRepos> {
 		let mut account = self.client.get::<AccountInfo, _, _>(format!("/users/{name}"), None::<&()>).await.ok();
-		if account.is_none()
-			&& let Some(id) = id
+		if let Some(id) = id
+			&& account.as_ref().is_none_or(|a| a.id != id)
+			&& let Ok(original) = self.client.get(format!("/user/{id}"), None::<&()>).await
 		{
-			account = self.client.get(format!("/user/{id}"), None::<&()>).await.ok();
+			account = Some(original);
 		}
 		let login = account.as_ref().map_or_else(|| name.to_string(), |a| a.login.clone());
 		let is_org = account.as_ref().is_some_and(|a| a.account_type == "Organization");
@@ -128,15 +129,16 @@ impl GitHub {
 			.collect())
 	}
 
-	/// Fetches one repo by `owner/repo`, falling back to its stable `id` if it or its owner was
-	/// renamed. `None` if neither finds it.
+	/// Fetches one repo by `owner/repo`, or by its stable `id` if it or its owner was renamed, even if
+	/// another repo has the name now. `None` if neither finds it.
 	pub async fn repo(&self, path: &str, id: Option<u64>) -> Result<Option<RemoteRepo>> {
 		let Some((owner, name)) = path.split_once('/') else { return Ok(None) };
 		let mut repo = self.client.repos(owner, name).get().await.ok();
-		if repo.is_none()
-			&& let Some(id) = id
+		if let Some(id) = id
+			&& repo.as_ref().is_none_or(|r| r.id.into_inner() != id)
+			&& let Ok(original) = self.client.get(format!("/repositories/{id}"), None::<&()>).await
 		{
-			repo = self.client.get(format!("/repositories/{id}"), None::<&()>).await.ok();
+			repo = Some(original);
 		}
 		Ok(repo.map(|r| {
 			let owner = r.full_name.as_deref().and_then(|f| f.split_once('/')).map_or(owner, |(o, _)| o).to_string();
@@ -244,7 +246,7 @@ mod tests {
 
 	use octocrab::OctocrabBuilder;
 
-	use super::*;
+	use super::{super::http::serve, *};
 
 	fn repo_json(id: u64, owner: &str, name: &str) -> String {
 		format!(
@@ -308,5 +310,31 @@ mod tests {
 		assert_eq!(names(&alice.unwrap().repos), ["alice/private"], "the public and accessible copies merge");
 		assert_eq!(names(&bob.unwrap().repos), ["bob/shared"]);
 		assert_eq!(hits.load(Ordering::SeqCst), 1);
+	}
+
+	#[tokio::test]
+	async fn a_name_taken_over_by_someone_else_still_finds_the_original_by_id() {
+		let url = serve(|path| {
+			let path = path.split('?').next().unwrap_or_default();
+			let body = match path {
+				"/users/alice" => r#"{"login":"alice","id":99,"type":"User"}"#.to_string(),
+				"/user/9" => r#"{"login":"alicia","id":9,"type":"User"}"#.to_string(),
+				"/users/alicia/repos" => format!("[{}]", repo_json(1, "alicia", "repo")),
+				"/users/alice/repos" => format!("[{}]", repo_json(50, "alice", "repo")),
+				"/repos/alice/repo" => repo_json(50, "alice", "repo"),
+				"/repositories/1" => repo_json(1, "alicia", "repo"),
+				_ => return (404, r#"{"message":"Not Found"}"#.to_string()),
+			};
+			(200, body)
+		});
+		let client = OctocrabBuilder::default().base_uri(url).unwrap().build().unwrap();
+		let github = GitHub::new(client, false);
+		let account = github.account("alice", Some(9), Extras::default()).await.unwrap();
+		assert_eq!((account.name.as_str(), account.id), ("alicia", Some(9)));
+		assert_eq!(account.repos[0].full_name, "alicia/repo");
+		let repo = github.repo("alice/repo", Some(1)).await.unwrap().unwrap();
+		assert_eq!(repo.full_name, "alicia/repo");
+		let recreated = github.repo("alice/repo", Some(2)).await.unwrap().unwrap();
+		assert_eq!(recreated.id, Some(50), "a deleted repo's name still finds the one recreated there");
 	}
 }

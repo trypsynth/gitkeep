@@ -82,6 +82,13 @@ pub fn sync_one(
 			return false;
 		}
 	};
+	if user.id.zip(account.id).is_some_and(|(stored, id)| stored != id) {
+		eprintln!(
+			"  Could not sync {display}: that name belongs to a different account now. Your copies are kept; to archive the new account instead, 'gitkeep remove {display}' and add it again."
+		);
+		sync_state.totals.failed += 1;
+		return false;
+	}
 	let mut config_changed = false;
 	let current = if let Some(entry) =
 		config.track.iter_mut().find(|u| u.host == user.host && u.name.eq_ignore_ascii_case(&user.name))
@@ -243,7 +250,7 @@ fn resolve_submodules(force: bool, override_: Option<bool>, global_default: bool
 
 #[cfg(test)]
 mod tests {
-	use std::{env, process};
+	use std::{env, path::Path, process};
 
 	use super::{super::SyncOptions, *};
 	use crate::{config::State, sync::summary::Totals};
@@ -292,5 +299,31 @@ mod tests {
 	#[test]
 	fn resolve_submodules_force_beats_everything() {
 		assert!(resolve_submodules(true, Some(false), false));
+	}
+
+	/// Runs `f` with a sync context and state for an archive at `root`, returning the totals.
+	fn with_sync(root: &Path, opts: SyncOptions, f: impl FnOnce(SyncContext<'_>, &mut SyncState<'_>)) -> Totals {
+		let mut state = State::default();
+		let mut totals = Totals::default();
+		let ctx = SyncContext { archive_dir: root, opts, verbosity: Verbosity::Quiet, jobs: 1 };
+		f(ctx, &mut SyncState { state: &mut state, totals: &mut totals });
+		totals
+	}
+
+	fn listing(name: &str, id: u64) -> AccountRepos {
+		AccountRepos { name: name.into(), id: Some(id), repos: Vec::new(), starred: Vec::new(), gists: Vec::new() }
+	}
+
+	#[test]
+	fn an_account_whose_name_now_belongs_to_someone_else_is_not_synced() {
+		let mut config = Config::default();
+		config.track.push(TrackedAccount { id: Some(9), ..TrackedAccount::with_options("alice", false, false) });
+		let user = config.track[0].clone();
+		let totals = with_sync(Path::new("unused"), SyncOptions::default(), |ctx, sync_state| {
+			let changed = sync_one(&user, Ok(listing("alice", 99)), ctx, &mut config, sync_state, &mut Plan::default());
+			assert!(!changed);
+		});
+		assert_eq!(totals.failed, 1);
+		assert_eq!(config.track[0].id, Some(9));
 	}
 }
