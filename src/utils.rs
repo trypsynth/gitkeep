@@ -29,6 +29,19 @@ pub fn strip_tilde(path: &str) -> Option<&str> {
 	(rest.is_empty() || rest.starts_with(is_separator)).then(|| rest.trim_start_matches(is_separator))
 }
 
+/// Deletes `dir` from the archive at `root`, then any folders between the two that this leaves empty,
+/// such as an account's folder after its last repo went.
+pub fn delete_archived(dir: &Path, root: &Path) -> Result<()> {
+	fs::remove_dir_all(dir).with_context(|| format!("Could not delete {}", dir.display()))?;
+	for parent in dir.ancestors().skip(1).take_while(|p| p.starts_with(root) && *p != root) {
+		// Only succeeds on an empty folder, so this stops at the first one that isn't.
+		if fs::remove_dir(parent).is_err() {
+			break;
+		}
+	}
+	Ok(())
+}
+
 /// Writes `contents` to `path` through a temporary file beside it that's renamed into place, so a
 /// crash or a full disk leaves the old file whole instead of truncated. A symlinked `path` is
 /// written through to its target. Only the owner can read the result, since the config holds tokens.

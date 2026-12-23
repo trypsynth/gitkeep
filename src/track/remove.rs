@@ -8,7 +8,7 @@ use anyhow::Result;
 use crate::{
 	config::{Config, TrackedAccount},
 	forge::{Target, archive_path, split_host},
-	utils::{Answer, confirm_each},
+	utils::{Answer, confirm_each, delete_archived},
 };
 
 /// Whether to delete local archives, asked per archive until `-d`, `-y` or an "all" answer says
@@ -236,18 +236,9 @@ fn apply_exclusion(
 	Ok(changed)
 }
 
-/// Deletes `dir`, then any parent directories under `archive_root` that this leaves empty (such
-/// as the owner, or a GitLab group and host, of the last repo archived under them).
 fn delete_archive_dir(archive_root: &Path, dir: &Path) -> Result<()> {
 	println!("Deleting {}...", dir.display());
-	fs::remove_dir_all(dir)?;
-	// `remove_dir` only succeeds on an empty directory, so the walk stops at the first one that isn't.
-	for parent in dir.ancestors().skip(1).take_while(|p| p.starts_with(archive_root) && *p != archive_root) {
-		if fs::remove_dir(parent).is_err() {
-			break;
-		}
-	}
-	Ok(())
+	delete_archived(dir, archive_root)
 }
 
 /// Finds the directory under `parent` named `name`, ignoring case: forge names aren't

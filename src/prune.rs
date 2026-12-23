@@ -1,16 +1,15 @@
 use std::{
 	collections::HashSet,
-	fs,
 	path::{Path, PathBuf},
 };
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 
 use crate::{
 	config::Config,
 	size::{SizeFormat, dir_size, format_size, repo_dirs},
 	sync,
-	utils::{confirm, plural},
+	utils::{confirm, delete_archived, plural},
 };
 
 /// Deletes the local copies of repos nothing tracked lists any more: repos gone upstream, removed
@@ -40,8 +39,7 @@ pub async fn run(yes: bool) -> Result<()> {
 		return Ok(());
 	}
 	for (_, path, _) in &untracked {
-		fs::remove_dir_all(path).with_context(|| format!("Could not delete {}", path.display()))?;
-		remove_empty_parents(path, &archive_dir);
+		delete_archived(path, &archive_dir)?;
 	}
 	println!("Deleted {what}.");
 	Ok(())
@@ -64,19 +62,9 @@ fn untracked(archive_dir: &Path, kept: &HashSet<String>) -> Result<Vec<(String, 
 	Ok(repos)
 }
 
-/// Removes the folders that held `path` and are now empty, such as an account's folder after its
-/// last repo went, stopping at the archive itself.
-fn remove_empty_parents(path: &Path, archive_dir: &Path) {
-	for dir in path.ancestors().skip(1).take_while(|d| *d != archive_dir) {
-		if fs::remove_dir(dir).is_err() {
-			break;
-		}
-	}
-}
-
 #[cfg(test)]
 mod tests {
-	use std::{env, process};
+	use std::{env, fs, process};
 
 	use super::*;
 
@@ -90,8 +78,7 @@ mod tests {
 		let names: Vec<String> = untracked(&root, &kept).unwrap().into_iter().map(|r| r.0).collect();
 		assert_eq!(names, ["alice/gone", "bob/old", "host.example.com/grp/sub/proj"]);
 		let proj = root.join("host.example.com/grp/sub/proj");
-		fs::remove_dir_all(&proj).unwrap();
-		remove_empty_parents(&proj, &root);
+		delete_archived(&proj, &root).unwrap();
 		let still_there = root.exists() && root.join("alice/kept").exists();
 		let host_gone = !root.join("host.example.com").exists();
 		fs::remove_dir_all(&root).unwrap();
