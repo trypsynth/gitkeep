@@ -13,6 +13,7 @@
 - Fixed `gitkeep prune` offering to delete the wiki of a single repo it couldn't find upstream, though it keeps the repo
 - The config file, which holds your tokens, can now only be read by you on Linux and macOS. An existing one is fixed the next time gitkeep saves it
 - Fixed a long sync undoing changes made to the config while it was cloning, such as by `gitkeep add` in another terminal
+- Fixed repos you removed from a tracked account coming back after the account was renamed
 
 ## 0.5.0
 

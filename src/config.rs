@@ -271,6 +271,13 @@ impl Config {
 		self.excluded.iter().any(|r| r.eq_ignore_ascii_case(full_name))
 	}
 
+	/// Moves the exclusions under `old` to the account's new name, so its removed repos stay removed.
+	pub fn rename_exclusions(&mut self, old: &TrackedAccount, new: &TrackedAccount) {
+		let old_len = old.display_name().len();
+		let moved: Vec<String> = self.excluded.extract_if(.., |r| old.covers(r)).collect();
+		self.excluded.extend(moved.into_iter().map(|r| format!("{}{}", new.display_name(), &r[old_len..])));
+	}
+
 	/// Drops every exclusion that `tracked`'s sync would include, e.g. once that account is removed.
 	pub fn remove_exclusions_covered(&mut self, tracked: &TrackedAccount) {
 		self.excluded.retain(|r| !tracked.covers(r));

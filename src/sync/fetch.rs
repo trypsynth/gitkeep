@@ -116,6 +116,9 @@ pub fn sync_one(
 	} else {
 		user.clone()
 	};
+	if current.name != user.name {
+		config.rename_exclusions(user, &current);
+	}
 	let include_forks = ctx.opts.force_forks || user.forks;
 	let use_submodules = resolve_submodules(ctx.opts.force_submodules, user.submodules, config.submodules);
 	let add_hint =
@@ -342,5 +345,19 @@ mod tests {
 		});
 		let kept = plan.into_kept();
 		assert!(kept.contains("alice/gone") && kept.contains("alice/gone.wiki"));
+	}
+
+	#[test]
+	fn removed_repos_stay_removed_when_their_account_is_renamed() {
+		let mut config = Config::default();
+		config.track.push(TrackedAccount { id: Some(9), ..TrackedAccount::with_options("alice", false, false) });
+		config.exclude_repo("Alice/big");
+		config.exclude_repo("bob/big");
+		let user = config.track[0].clone();
+		with_sync(Path::new("unused"), SyncOptions::default(), |ctx, sync_state| {
+			assert!(sync_one(&user, Ok(listing("alicia", 9)), ctx, &mut config, sync_state, &mut Plan::default()));
+		});
+		assert!(config.is_excluded("alicia/big") && config.is_excluded("bob/big"));
+		assert!(!config.is_excluded("alice/big"));
 	}
 }
