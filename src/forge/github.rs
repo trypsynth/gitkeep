@@ -47,12 +47,8 @@ impl GitHub {
 	pub async fn resolve(&self, path: &str) -> Result<Resolved> {
 		match path.split_once('/') {
 			None => {
-				let info: AccountInfo = self
-					.client
-					.get(format!("/users/{path}"), None::<&()>)
-					.await
-					.with_context(|| format!("Could not find GitHub user '{path}'"))?;
-				Ok(Resolved::Account(info.login))
+				let info: Option<AccountInfo> = self.find(format!("/users/{path}")).await?;
+				Ok(Resolved::Account(info.with_context(|| format!("Could not find GitHub user '{path}'"))?.login))
 			}
 			Some((owner, name)) if !owner.is_empty() && !name.is_empty() && !name.contains('/') => {
 				let Some(repo) = self.repo(path, None).await? else { bail!("'{path}' does not exist on GitHub.") };
@@ -66,23 +62,23 @@ impl GitHub {
 	/// name no longer resolves, or someone else has taken it, the stored `id` is tried, since it
 	/// still finds the account after any number of renames; the returned name is the current login.
 	pub async fn account(&self, name: &str, id: Option<u64>, extras: Extras) -> Result<AccountRepos> {
-		let mut account = self.client.get::<AccountInfo, _, _>(format!("/users/{name}"), None::<&()>).await.ok();
+		let mut account: Option<AccountInfo> = self.find(format!("/users/{name}")).await?;
 		if let Some(id) = id
 			&& account.as_ref().is_none_or(|a| a.id != id)
-			&& let Ok(original) = self.client.get(format!("/user/{id}"), None::<&()>).await
+			&& let Some(original) = self.find(format!("/user/{id}")).await?
 		{
 			account = Some(original);
 		}
-		let login = account.as_ref().map_or_else(|| name.to_string(), |a| a.login.clone());
-		let is_org = account.as_ref().is_some_and(|a| a.account_type == "Organization");
-		let repos = match (is_org, self.authenticated) {
+		let AccountInfo { login, id, account_type } =
+			account.with_context(|| format!("Could not find '{name}' on GitHub"))?;
+		let repos = match (account_type == "Organization", self.authenticated) {
 			(true, true) => self.fetch_org(&login).await?.iter().map(|r| remote_repo(r, &login)).collect(),
 			(false, true) => self.fetch_with_token(&login).await?,
 			(_, false) => self.fetch_public(&login).await?.iter().map(|r| remote_repo(r, &login)).collect(),
 		};
 		let starred = if extras.stars { self.fetch_starred(&login).await? } else { Vec::new() };
 		let gists = if extras.gists { self.fetch_gists(&login).await? } else { Vec::new() };
-		Ok(AccountRepos { name: login, id: account.map(|a| a.id), repos, starred, gists })
+		Ok(AccountRepos { name: login, id: Some(id), repos, starred, gists })
 	}
 
 	/// `username`'s gists. With a token, `/gists` also has the token owner's secret ones, which the
@@ -257,11 +253,15 @@ mod tests {
 			atomic::{AtomicUsize, Ordering},
 		},
 		thread,
+		time::{Duration, Instant},
 	};
 
 	use octocrab::OctocrabBuilder;
 
-	use super::{super::http::serve, *};
+	use super::{
+		super::http::{client, serve, serve_with_headers},
+		*,
+	};
 
 	fn repo_json(id: u64, owner: &str, name: &str) -> String {
 		format!(
@@ -366,5 +366,34 @@ mod tests {
 		assert!(github.repo("alice/gone", None).await.unwrap().is_none());
 		let error = github.repo("alice/broken", None).await.err().unwrap();
 		assert!(format!("{error:#}").contains("Server Error"), "{error:#}");
+	}
+
+	#[tokio::test]
+	async fn account_lookups_report_why_they_failed() {
+		let url = serve(|path| match path.split('?').next().unwrap_or_default() {
+			"/users/gone" => (404, r#"{"message":"Not Found"}"#.to_string()),
+			"/users/broken" => (502, r#"{"message":"Server Error"}"#.to_string()),
+			_ => (200, "[]".to_string()),
+		});
+		let github = GitHub::new(OctocrabBuilder::default().base_uri(url).unwrap().build().unwrap(), false);
+		let account = async |name| format!("{:#}", github.account(name, None, Extras::default()).await.err().unwrap());
+		let resolve = async |name| format!("{:#}", github.resolve(name).await.err().unwrap());
+		assert!(account("broken").await.contains("Server Error"));
+		assert!(resolve("broken").await.contains("Server Error"));
+		assert!(account("gone").await.contains("Could not find"));
+		assert!(resolve("gone").await.contains("Could not find"));
+	}
+
+	#[tokio::test]
+	async fn a_rate_limited_request_waits_as_long_as_it_is_told_to() {
+		let hits = AtomicUsize::new(0);
+		let url = serve_with_headers(move |_| match hits.fetch_add(1, Ordering::SeqCst) {
+			0 => (429, "Retry-After: 1\r\n", r#"{"message":"slow down"}"#.to_string()),
+			_ => (200, "", repo_json(1, "alice", "repo")),
+		});
+		let github = GitHub::new(client(Some(&url), None).unwrap(), false);
+		let start = Instant::now();
+		assert!(github.repo("alice/repo", None).await.unwrap().is_some());
+		assert!(start.elapsed() >= Duration::from_secs(1));
 	}
 }

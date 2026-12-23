@@ -1,9 +1,18 @@
-use std::time::Duration;
+use std::{
+	sync::{Arc, Mutex, PoisonError},
+	time::{Duration, Instant},
+};
 
 use anyhow::{Context, Result, anyhow};
-use octocrab::{Error as OctocrabError, Octocrab, OctocrabBuilder};
+use http::{Request, StatusCode};
+use octocrab::{
+	Error as OctocrabError, OctoBody, Octocrab, OctocrabBuilder,
+	service::middleware::retry::{RateLimitMetrics, RetryConfig},
+};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, from_str};
+
+use crate::utils::plural;
 
 /// How long a server may take to accept a connection, and then to send anything more, before the
 /// request fails. Each request is retried a few times, so a dead server takes a few times this.
@@ -15,9 +24,43 @@ pub fn client(base_url: Option<&str>, token: Option<&str>) -> Result<Octocrab> {
 	build_client(base_url, token, CONNECT_TIMEOUT, READ_TIMEOUT)
 }
 
-/// octocrab waits forever unless it's told not to.
+/// How often to retry a request that was rate limited, failed on the server, or lost its connection.
+const RETRIES: usize = 3;
+
+/// Says when a request is waiting out a rate limit, which can take GitHub up to an hour.
+#[derive(Default)]
+struct RateLimitNotice {
+	/// When the wait last announced ends, so requests made side by side don't each announce it.
+	until: Mutex<Option<Instant>>,
+}
+
+impl RateLimitMetrics for RateLimitNotice {
+	fn retry_after_error(&self, _: &Request<OctoBody>, _: StatusCode, _: usize) {}
+
+	fn rate_limited(&self, request: &Request<OctoBody>, _: StatusCode, _: usize, seconds: u64) {
+		let mut until = self.until.lock().unwrap_or_else(PoisonError::into_inner);
+		if until.is_none_or(|t| t <= Instant::now()) {
+			*until = Some(Instant::now() + Duration::from_secs(seconds));
+			drop(until);
+			let host = request.uri().host().unwrap_or("The server");
+			let minutes = usize::try_from(seconds.div_ceil(60)).unwrap_or(usize::MAX);
+			eprintln!("{host} is limiting requests. Trying again in {}.", plural(minutes, "minute", "minutes"));
+		}
+	}
+}
+
+/// octocrab waits forever unless it's told not to, and by default retries a rate limit immediately.
 fn build_client(base_url: Option<&str>, token: Option<&str>, connect: Duration, read: Duration) -> Result<Octocrab> {
-	let mut builder = OctocrabBuilder::default().set_connect_timeout(Some(connect)).set_read_timeout(Some(read));
+	let retry = RetryConfig::HandleRateLimits {
+		metrics: Arc::new(RateLimitNotice::default()),
+		max_retries: RETRIES,
+		min_wait_seconds: 60,
+		retry_on_forbidden: false,
+	};
+	let mut builder = OctocrabBuilder::default()
+		.set_connect_timeout(Some(connect))
+		.set_read_timeout(Some(read))
+		.add_retry_config(retry);
 	if let Some(url) = base_url {
 		builder = builder.base_uri(url).with_context(|| format!("'{url}' is not a valid address"))?;
 	}
@@ -107,6 +150,15 @@ pub fn describe(e: &OctocrabError) -> String {
 /// JSON body. Returns the server's base URL.
 #[cfg(test)]
 pub fn serve(respond: impl Fn(&str) -> (u16, String) + Send + 'static) -> String {
+	serve_with_headers(move |path| {
+		let (status, body) = respond(path);
+		(status, "", body)
+	})
+}
+
+/// Like `serve`, with extra header lines, each ending in `\r\n`, between the status and the body.
+#[cfg(test)]
+pub fn serve_with_headers(respond: impl Fn(&str) -> (u16, &'static str, String) + Send + 'static) -> String {
 	use std::{
 		io::{Read as _, Write as _},
 		net::TcpListener,
@@ -121,9 +173,9 @@ pub fn serve(respond: impl Fn(&str) -> (u16, String) + Send + 'static) -> String
 			let mut buf = [0; 4096];
 			let n = stream.read(&mut buf).unwrap();
 			let request = String::from_utf8_lossy(&buf[..n]);
-			let (status, body) = respond(request.split_whitespace().nth(1).unwrap_or_default());
+			let (status, headers, body) = respond(request.split_whitespace().nth(1).unwrap_or_default());
 			let response = format!(
-				"HTTP/1.1 {status} Status\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+				"HTTP/1.1 {status} Status\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{headers}Connection: close\r\n\r\n{body}",
 				body.len()
 			);
 			stream.write_all(response.as_bytes()).unwrap();

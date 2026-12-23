@@ -578,6 +578,7 @@ dependencies = [
  "crossterm",
  "dirs",
  "futures-util",
+ "http",
  "octocrab",
  "open",
  "serde",

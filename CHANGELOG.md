@@ -7,6 +7,7 @@
 - Fixed force-pushed repos getting a merge commit, instead of a fresh clone, when your git config sets `pull.rebase = false`
 - Fixed repos whose default branch was renamed failing to sync when git isn't in English
 - Fixed a sync hanging forever when GitHub or another forge's API accepts a connection but never answers
+- Failing to look up a GitHub account now says why, and requests that hit a rate limit wait it out, saying so, instead of failing after a few immediate retries
 
 ## 0.5.1
 
