@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.1
 
 - Added `gitkeep --version` (`-V`)
 - Fixed `gitkeep login` not cloning your repos after you chose to track your own account, even with cloning after adding turned on
