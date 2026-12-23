@@ -1,4 +1,4 @@
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 
 use crate::forge::{ForgeKind, display_name, split_host};
 
@@ -103,50 +103,50 @@ pub struct AccountOptions {
 	pub submodules: Option<bool>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(from = "PinnedRepoRepr")]
 pub struct PinnedRepo {
 	pub full_name: String,
 	/// Stable repo id on its forge, used to follow renames.
-	#[serde(default, skip_serializing_if = "Option::is_none")]
+	#[serde(skip_serializing_if = "Option::is_none")]
 	pub id: Option<u64>,
 	/// Overrides the global `submodules` default for this pin. `None` inherits it.
-	#[serde(default, skip_serializing_if = "Option::is_none")]
+	#[serde(skip_serializing_if = "Option::is_none")]
 	pub submodules: Option<bool>,
-	#[serde(default, skip_serializing_if = "is_false")]
+	#[serde(skip_serializing_if = "is_false")]
 	pub wikis: bool,
 	/// Whether it's a fork, which tracking its owner only covers with `--forks`.
-	#[serde(default, skip_serializing_if = "is_false")]
+	#[serde(skip_serializing_if = "is_false")]
 	pub fork: bool,
 }
 
-// Accepts both the legacy bare-string form (`pinned = ["user/repo"]`) and the current
-// table form (`[[pinned]] full_name = "user/repo" id = 42`), so existing configs keep
-// loading after this field's on-disk shape changed.
-impl<'de> Deserialize<'de> for PinnedRepo {
-	fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-	where
-		D: Deserializer<'de>,
-	{
-		#[derive(Deserialize)]
-		#[serde(untagged)]
-		enum Repr {
-			Legacy(String),
-			Full {
-				full_name: String,
-				#[serde(default)]
-				id: Option<u64>,
-				#[serde(default)]
-				submodules: Option<bool>,
-				#[serde(default)]
-				wikis: bool,
-				#[serde(default)]
-				fork: bool,
-			},
+/// How a pin is written in the config: a table, or a bare `"user/repo"` in configs from before pins
+/// had settings.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum PinnedRepoRepr {
+	Legacy(String),
+	Full {
+		full_name: String,
+		id: Option<u64>,
+		submodules: Option<bool>,
+		#[serde(default)]
+		wikis: bool,
+		#[serde(default)]
+		fork: bool,
+	},
+}
+
+impl From<PinnedRepoRepr> for PinnedRepo {
+	fn from(repr: PinnedRepoRepr) -> Self {
+		match repr {
+			PinnedRepoRepr::Legacy(full_name) => {
+				Self { full_name, id: None, submodules: None, wikis: false, fork: false }
+			}
+			PinnedRepoRepr::Full { full_name, id, submodules, wikis, fork } => {
+				Self { full_name, id, submodules, wikis, fork }
+			}
 		}
-		Ok(match Repr::deserialize(deserializer)? {
-			Repr::Legacy(full_name) => Self { full_name, id: None, submodules: None, wikis: false, fork: false },
-			Repr::Full { full_name, id, submodules, wikis, fork } => Self { full_name, id, submodules, wikis, fork },
-		})
 	}
 }
 
