@@ -7,7 +7,7 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use dirs::home_dir;
-use octocrab::{Octocrab, OctocrabBuilder};
+use octocrab::Octocrab;
 use serde::{Deserialize, Serialize};
 use toml::{from_str, to_string_pretty};
 
@@ -19,7 +19,7 @@ pub use self::{
 	state::State,
 };
 use crate::{
-	forge::{Forge, ForgeKind, Forgejo, GitHub, GitLab, Gitolite, PlainGit, Target, display_name, split_host},
+	forge::{Forge, ForgeKind, Forgejo, GitHub, GitLab, Gitolite, PlainGit, Target, client, display_name, split_host},
 	utils::{strip_tilde, write_atomic},
 };
 
@@ -123,23 +123,13 @@ impl Config {
 		}
 	}
 
-	pub fn build_client(&self) -> Result<Octocrab> {
-		self.token.as_ref().map_or_else(
-			|| {
-				// A single command can build several clients, but the warning only needs saying once.
-				static WARN: Once = Once::new();
-				WARN.call_once(|| {
-					println!("Warning: Running in unauthenticated mode. Rate limits will be restricted.");
-				});
-				OctocrabBuilder::default().build().context("Could not create GitHub client")
-			},
-			|token| {
-				OctocrabBuilder::default()
-					.personal_token(token.clone())
-					.build()
-					.context("Could not create authenticated GitHub client")
-			},
-		)
+	fn build_client(&self) -> Result<Octocrab> {
+		if self.token.is_none() {
+			// A single command can build several clients, but the warning only needs saying once.
+			static WARN: Once = Once::new();
+			WARN.call_once(|| println!("Warning: Running in unauthenticated mode. Rate limits will be restricted."));
+		}
+		client(None, self.token.as_deref())
 	}
 
 	/// Parses a command-line target, pointing an `alias:path` target at the host it was added under.

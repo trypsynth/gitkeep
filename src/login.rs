@@ -1,9 +1,9 @@
 use anyhow::{Context, Result};
-use octocrab::OctocrabBuilder;
 use open::that as open_in_browser;
 
 use crate::{
 	config::{AccountOptions, Config},
+	forge::client,
 	sync,
 	track::AddedItem,
 	utils::{ask, confirm},
@@ -23,8 +23,7 @@ pub async fn run() -> Result<()> {
 		println!("Token cannot be empty.");
 	};
 	println!("Validating token with GitHub...");
-	let client =
-		OctocrabBuilder::default().personal_token(token.clone()).build().context("Could not create GitHub client")?;
+	let client = client(None, Some(&token))?;
 	let user =
 		client.current().user().await.context("Token validation failed. The token may be invalid or expired.")?;
 	println!("Authenticated as {}.", user.login);

@@ -1,7 +1,32 @@
+use std::time::Duration;
+
 use anyhow::{Context, Result, anyhow};
 use octocrab::{Error as OctocrabError, Octocrab, OctocrabBuilder};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, from_str};
+
+/// How long a server may take to accept a connection, and then to send anything more, before the
+/// request fails. Each request is retried a few times, so a dead server takes a few times this.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const READ_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// An API client for the forge at `base_url` (`None` for GitHub), signed in with `token` if given.
+pub fn client(base_url: Option<&str>, token: Option<&str>) -> Result<Octocrab> {
+	build_client(base_url, token, CONNECT_TIMEOUT, READ_TIMEOUT)
+}
+
+/// octocrab waits forever unless it's told not to.
+fn build_client(base_url: Option<&str>, token: Option<&str>, connect: Duration, read: Duration) -> Result<Octocrab> {
+	let mut builder = OctocrabBuilder::default().set_connect_timeout(Some(connect)).set_read_timeout(Some(read));
+	if let Some(url) = base_url {
+		builder = builder.base_uri(url).with_context(|| format!("'{url}' is not a valid address"))?;
+	}
+	let client = match token {
+		Some(token) => builder.personal_token(token.to_string()).build(),
+		None => builder.build(),
+	};
+	client.with_context(|| format!("Could not create a client for {}", base_url.unwrap_or("GitHub")))
+}
 
 /// A small JSON-over-HTTPS client for a self-hosted forge's REST API. It reuses octocrab's
 /// transport (so no extra HTTP dependency is needed) but reads raw responses, so errors report
@@ -13,21 +38,14 @@ pub struct Http {
 
 impl Http {
 	pub fn new(host: &str, token: Option<&str>) -> Result<Self> {
-		let builder = OctocrabBuilder::default()
-			.base_uri(format!("https://{host}"))
-			.with_context(|| format!("'{host}' is not a valid host"))?;
-		let client = match token {
-			Some(t) => builder.personal_token(t.to_string()).build(),
-			None => builder.build(),
-		}
-		.with_context(|| format!("Could not create a client for {host}"))?;
-		Ok(Self { host: host.to_string(), client })
+		Ok(Self { host: host.to_string(), client: client(Some(&format!("https://{host}")), token)? })
 	}
 
 	/// A client for the test server at `url`, going by the name `host`.
 	#[cfg(test)]
 	pub fn for_test(host: &str, url: &str) -> Self {
-		let client = OctocrabBuilder::default().base_uri(url).unwrap().build().unwrap();
+		let timeout = Duration::from_millis(500);
+		let client = build_client(Some(url), None, timeout, timeout).unwrap();
 		Self { host: host.to_string(), client }
 	}
 
@@ -116,6 +134,10 @@ pub fn serve(respond: impl Fn(&str) -> (u16, String) + Send + 'static) -> String
 
 #[cfg(test)]
 mod tests {
+	use std::net::TcpListener;
+
+	use tokio::time;
+
 	use super::*;
 
 	#[test]
@@ -131,5 +153,14 @@ mod tests {
 	#[test]
 	fn error_message_uses_status_for_non_json() {
 		assert_eq!(error_message(502, "<html>Bad Gateway</html>"), "HTTP 502");
+	}
+
+	#[tokio::test]
+	async fn a_server_that_never_answers_is_an_error() {
+		let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+		let url = format!("http://{}", listener.local_addr().unwrap());
+		let http = Http::for_test("silent.example", &url);
+		let answer = time::timeout(Duration::from_secs(10), http.status("/")).await;
+		assert!(answer.expect("gives up by itself").is_err());
 	}
 }

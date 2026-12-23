@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use tokio::process::Command;
 
 use self::http::Http;
-pub use self::{forgejo::Forgejo, github::GitHub, gitlab::GitLab, gitolite::Gitolite, plain::PlainGit};
+pub use self::{forgejo::Forgejo, github::GitHub, gitlab::GitLab, gitolite::Gitolite, http::client, plain::PlainGit};
 
 /// The kind of software a self-hosted forge runs, which decides the API gitkeep speaks to it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
