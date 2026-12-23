@@ -24,6 +24,13 @@ impl Http {
 		Ok(Self { host: host.to_string(), client })
 	}
 
+	/// A client for the test server at `url`, going by the name `host`.
+	#[cfg(test)]
+	pub fn for_test(host: &str, url: &str) -> Self {
+		let client = OctocrabBuilder::default().base_uri(url).unwrap().build().unwrap();
+		Self { host: host.to_string(), client }
+	}
+
 	pub fn host(&self) -> &str {
 		&self.host
 	}
@@ -76,6 +83,35 @@ fn describe(e: &OctocrabError) -> String {
 		OctocrabError::GitHub { source, .. } => source.message.clone(),
 		other => other.to_string(),
 	}
+}
+
+/// Serves canned responses on a local port for tests: `respond` maps a request path to a status and
+/// JSON body. Returns the server's base URL.
+#[cfg(test)]
+pub fn serve(respond: impl Fn(&str) -> (u16, String) + Send + 'static) -> String {
+	use std::{
+		io::{Read as _, Write as _},
+		net::TcpListener,
+		thread,
+	};
+
+	let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+	let url = format!("http://{}", listener.local_addr().unwrap());
+	thread::spawn(move || {
+		for stream in listener.incoming() {
+			let mut stream = stream.unwrap();
+			let mut buf = [0; 4096];
+			let n = stream.read(&mut buf).unwrap();
+			let request = String::from_utf8_lossy(&buf[..n]);
+			let (status, body) = respond(request.split_whitespace().nth(1).unwrap_or_default());
+			let response = format!(
+				"HTTP/1.1 {status} Status\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+				body.len()
+			);
+			stream.write_all(response.as_bytes()).unwrap();
+		}
+	});
+	url
 }
 
 #[cfg(test)]

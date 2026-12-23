@@ -1,4 +1,4 @@
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 
 use super::{AccountRepos, RemoteRepo, Resolved, http::Http};
@@ -76,9 +76,9 @@ impl GitLab {
 	/// top-level group archives its whole tree. GitLab namespaces aren't followed across renames.
 	pub async fn account(&self, name: &str) -> Result<AccountRepos> {
 		let projects = if self.group(name).await?.is_some() {
-			self.paged(&format!("/api/v4/groups/{}/projects?include_subgroups=true", encode_path(name))).await?
+			self.paged(name, &format!("/api/v4/groups/{}/projects?include_subgroups=true", encode_path(name))).await?
 		} else {
-			self.paged(&format!("/api/v4/users/{name}/projects")).await?
+			self.paged(name, &format!("/api/v4/users/{name}/projects")).await?
 		};
 		let repos = projects.iter().map(|p| self.remote_repo(p)).collect();
 		Ok(AccountRepos { name: name.to_string(), id: None, repos, starred: Vec::new(), gists: Vec::new() })
@@ -96,9 +96,9 @@ impl GitLab {
 		self.http.get(&format!("/api/v4/groups/{}?with_projects=false", encode_path(path))).await
 	}
 
-	/// Follows page-number pagination until a short page. Ordered by id so pages stay stable if
+	/// Lists the projects of `name` at `base`, following page-number pagination until a short page. Ordered by id so pages stay stable if
 	/// projects are created mid-listing.
-	async fn paged(&self, base: &str) -> Result<Vec<Project>> {
+	async fn paged(&self, name: &str, base: &str) -> Result<Vec<Project>> {
 		let sep = if base.contains('?') { '&' } else { '?' };
 		let mut all = Vec::new();
 		for page in 1u32.. {
@@ -106,7 +106,8 @@ impl GitLab {
 				.http
 				.get(&format!("{base}{sep}order_by=id&sort=asc&per_page=100&page={page}"))
 				.await?
-				.unwrap_or_default();
+				// Taking a missing namespace for an empty one would make prune offer to delete its archive.
+				.with_context(|| format!("Could not find '{name}' on {}", self.host()))?;
 			let done = batch.len() < 100;
 			all.extend(batch);
 			if done {
@@ -141,7 +142,7 @@ fn encode_path(path: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-	use super::*;
+	use super::{super::http::serve, *};
 
 	#[test]
 	fn encode_path_escapes_separators_only() {
@@ -167,5 +168,19 @@ mod tests {
 		assert!(repo.pushed_at.is_none(), "GitLab repos must always be pulled");
 		assert_eq!(repo.clone_url(false).unwrap(), "https://gitlab.example.com/grp/proj.git");
 		assert_eq!(repo.clone_url(true).unwrap(), "git@gitlab.example.com:grp/proj.git");
+	}
+
+	#[tokio::test]
+	async fn a_namespace_that_cannot_be_found_is_an_error_rather_than_empty() {
+		let url = serve(|path| {
+			if path.starts_with("/api/v4/users/empty/") {
+				(200, "[]".to_string())
+			} else {
+				(404, r#"{"message":"404 Not Found"}"#.to_string())
+			}
+		});
+		let gitlab = GitLab { http: Http::for_test("gitlab.example.com", &url) };
+		assert!(gitlab.account("empty").await.unwrap().repos.is_empty());
+		assert!(gitlab.account("gone").await.is_err(), "prune would take every repo as gone");
 	}
 }
