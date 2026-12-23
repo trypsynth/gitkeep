@@ -158,11 +158,12 @@ async fn sync_all(config: &mut Config, items: &[Item], opts: SyncOptions, verbos
 	let jobs = if verbosity == Verbosity::Verbose { 1 } else { parallel };
 	let ctx = SyncContext { archive_dir: &archive_dir, opts, verbosity, jobs };
 	let (plan, config_changed) = plan_items(config, items, ctx, parallel, &mut sync_state).await;
-	plan.run(ctx, &mut sync_state);
-	state.save().context("Could not save sync state")?;
+	// Saved before cloning, which can take hours, so it can't undo what another gitkeep changes meanwhile.
 	if config_changed {
 		config.save().context("Could not save config")?;
 	}
+	plan.run(ctx, &mut sync_state);
+	state.save().context("Could not save sync state")?;
 	if verbosity == Verbosity::Normal
 		&& let Some(detail) = build_normal_detail(&totals)
 	{
