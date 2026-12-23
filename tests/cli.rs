@@ -38,3 +38,18 @@ fn a_config_change_made_while_repos_are_cloning_is_kept() {
 	assert!(output.status.success(), "{output:?}");
 	assert!(config.contains("x/y") && config.contains("bob/added"), "{config}");
 }
+
+#[test]
+fn a_failed_or_interrupted_remove_saves_what_was_already_removed() {
+	let home =
+		home("remove", "[[track]]\nname = \"alice\"\n\n[[track]]\nname = \"bob\"\n\n[[track]]\nname = \"carol\"\n");
+	fs::create_dir_all(home.join("gitkeep/alice/repo")).unwrap();
+	// Deleting this as a folder fails, as Ctrl+C at the delete prompt would.
+	fs::write(home.join("gitkeep/bob"), "").unwrap();
+	let output = gitkeep(&home, &["remove", "-d", "alice", "bob", "carol"]);
+	let config = fs::read_to_string(home.join(".gitkeep.toml")).unwrap();
+	let alice_deleted = !home.join("gitkeep/alice").exists();
+	fs::remove_dir_all(&home).unwrap();
+	assert!(!output.status.success() && alice_deleted, "{output:?}");
+	assert!(!config.contains("alice") && !config.contains("bob") && config.contains("carol"), "{config}");
+}

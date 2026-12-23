@@ -34,14 +34,23 @@ pub async fn remove(targets: &[String], delete_dir: bool, yes: bool) -> Result<(
 	let archive_root = config.archive_dir()?;
 	let mut changed = false;
 	let mut deletion = Deletion { always: delete_dir || yes };
+	let mut result = Ok(());
 	for arg in targets {
 		let target = config.target(arg);
-		changed |= remove_one(&mut config, &archive_root, &target, &mut deletion).await?;
+		match remove_one(&mut config, &archive_root, &target, &mut deletion).await {
+			Ok(c) => changed |= c,
+			// Interrupting a prompt lands here too. What's been removed so far may be deleted already.
+			Err(e) => {
+				changed = true;
+				result = Err(e);
+				break;
+			}
+		}
 	}
 	if changed {
 		config.save()?;
 	}
-	Ok(())
+	result
 }
 
 /// Removes one target: a tracked account, a pinned repo, or a single repo under a tracked account
