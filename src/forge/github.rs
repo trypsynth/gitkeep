@@ -1,12 +1,12 @@
 use std::collections::HashSet;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use chrono::{DateTime, Utc};
-use octocrab::{Octocrab, Page, models::Repository};
-use serde::Deserialize;
+use octocrab::{Error as OctocrabError, Octocrab, Page, models::Repository};
+use serde::{Deserialize, de::DeserializeOwned};
 use tokio::sync::OnceCell;
 
-use super::{AccountRepos, Extras, RemoteRepo, Resolved};
+use super::{AccountRepos, Extras, RemoteRepo, Resolved, http::describe};
 
 #[derive(Deserialize)]
 struct Gist {
@@ -133,10 +133,10 @@ impl GitHub {
 	/// another repo has the name now. `None` if neither finds it.
 	pub async fn repo(&self, path: &str, id: Option<u64>) -> Result<Option<RemoteRepo>> {
 		let Some((owner, name)) = path.split_once('/') else { return Ok(None) };
-		let mut repo = self.client.repos(owner, name).get().await.ok();
+		let mut repo: Option<Repository> = self.find(format!("/repos/{owner}/{name}")).await?;
 		if let Some(id) = id
 			&& repo.as_ref().is_none_or(|r| r.id.into_inner() != id)
-			&& let Ok(original) = self.client.get(format!("/repositories/{id}"), None::<&()>).await
+			&& let Some(original) = self.find(format!("/repositories/{id}")).await?
 		{
 			repo = Some(original);
 		}
@@ -144,6 +144,21 @@ impl GitHub {
 			let owner = r.full_name.as_deref().and_then(|f| f.split_once('/')).map_or(owner, |(o, _)| o).to_string();
 			remote_repo(&r, &owner)
 		}))
+	}
+
+	/// Fetches `route`, or `None` if nothing is there: it's missing (404), blocked for legal reasons
+	/// (451), or moved (3xx), in which case its id still finds it. Anything else is an error, since
+	/// taking a failed lookup for a missing repo could replace a copy with someone else's.
+	async fn find<T: DeserializeOwned>(&self, route: String) -> Result<Option<T>> {
+		match self.client.get(route, None::<&()>).await {
+			Ok(found) => Ok(Some(found)),
+			Err(OctocrabError::GitHub { source, .. })
+				if source.status_code.is_redirection() || matches!(source.status_code.as_u16(), 404 | 451) =>
+			{
+				Ok(None)
+			}
+			Err(e) => Err(anyhow!("GitHub: {}", describe(&e))),
+		}
 	}
 
 	/// An account's public repos plus any others of its that the token can see.
@@ -336,5 +351,20 @@ mod tests {
 		assert_eq!(repo.full_name, "alicia/repo");
 		let recreated = github.repo("alice/repo", Some(2)).await.unwrap().unwrap();
 		assert_eq!(recreated.id, Some(50), "a deleted repo's name still finds the one recreated there");
+	}
+
+	#[tokio::test]
+	async fn a_failed_lookup_is_not_taken_for_a_missing_repo() {
+		let url = serve(|path| match path {
+			"/repos/alice/repo" => (200, repo_json(50, "alice", "repo")),
+			"/repos/alice/gone" => (404, r#"{"message":"Not Found"}"#.to_string()),
+			_ => (502, r#"{"message":"Server Error"}"#.to_string()),
+		});
+		let github = GitHub::new(OctocrabBuilder::default().base_uri(url).unwrap().build().unwrap(), false);
+		assert!(github.repo("alice/repo", Some(1)).await.is_err(), "this may be a stranger's repo");
+		assert!(github.repo("alice/gone", Some(1)).await.is_err());
+		assert!(github.repo("alice/gone", None).await.unwrap().is_none());
+		let error = github.repo("alice/broken", None).await.err().unwrap();
+		assert!(format!("{error:#}").contains("Server Error"), "{error:#}");
 	}
 }

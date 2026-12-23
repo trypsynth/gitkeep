@@ -78,7 +78,7 @@ fn error_message(status: u16, body: &str) -> String {
 }
 
 /// octocrab displays some transport errors as just "GitHub"; prefer the underlying message.
-fn describe(e: &OctocrabError) -> String {
+pub fn describe(e: &OctocrabError) -> String {
 	match e {
 		OctocrabError::GitHub { source, .. } => source.message.clone(),
 		other => other.to_string(),
