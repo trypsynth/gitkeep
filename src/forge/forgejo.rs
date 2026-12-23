@@ -125,7 +125,6 @@ impl Forgejo {
 	fn remote_repo(&self, repo: &Repo) -> RemoteRepo {
 		let full_name = format!("{}/{}", self.host(), repo.full_name);
 		RemoteRepo {
-			rel_dir: full_name.clone(),
 			full_name,
 			id: Some(repo.id),
 			// The API has no push timestamp (`updated_at` also moves for other changes, and isn't
@@ -156,7 +155,6 @@ mod tests {
 		};
 		let remote = forgejo.remote_repo(&repo);
 		assert_eq!(remote.full_name, "codeberg.org/forgejo/forgejo");
-		assert_eq!(remote.rel_dir, "codeberg.org/forgejo/forgejo");
 		assert!(remote.fork);
 		assert!(remote.pushed_at.is_none(), "Forgejo repos must always be pulled");
 		assert_eq!(remote.clone_url(true).unwrap(), "ssh://git@codeberg.org/forgejo/forgejo.git");

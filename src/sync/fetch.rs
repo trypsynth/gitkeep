@@ -223,7 +223,7 @@ pub fn sync_one_pinned(
 	let mut config_changed = repo.full_name != full_name;
 	if config_changed {
 		let old_dir = archive_path(ctx.archive_dir, full_name);
-		let new_dir = archive_path(ctx.archive_dir, &repo.rel_dir);
+		let new_dir = archive_path(ctx.archive_dir, &repo.full_name);
 		if old_dir.exists()
 			&& !new_dir.exists()
 			&& let Some(parent) = new_dir.parent()
@@ -279,7 +279,6 @@ mod tests {
 			SyncContext { archive_dir: &root, opts: SyncOptions::default(), verbosity: Verbosity::Quiet, jobs: 1 };
 		let listed = [RemoteRepo {
 			full_name: "alice/kept".into(),
-			rel_dir: "alice/kept".into(),
 			id: None,
 			pushed_at: None,
 			fork: false,

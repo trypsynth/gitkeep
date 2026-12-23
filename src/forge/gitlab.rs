@@ -120,7 +120,6 @@ impl GitLab {
 	fn remote_repo(&self, project: &Project) -> RemoteRepo {
 		let full_name = format!("{}/{}", self.host(), project.path_with_namespace);
 		RemoteRepo {
-			rel_dir: full_name.clone(),
 			full_name,
 			id: Some(project.id),
 			// GitLab's `last_activity_at` updates at most once an hour, so using it to skip pulls could
@@ -163,7 +162,6 @@ mod tests {
 		};
 		let repo = gitlab.remote_repo(&project);
 		assert_eq!(repo.full_name, "gitlab.example.com/grp/proj");
-		assert_eq!(repo.rel_dir, "gitlab.example.com/grp/proj");
 		assert!(!repo.fork);
 		assert!(repo.pushed_at.is_none(), "GitLab repos must always be pulled");
 		assert_eq!(repo.clone_url(false).unwrap(), "https://gitlab.example.com/grp/proj.git");

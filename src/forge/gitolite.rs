@@ -59,7 +59,6 @@ impl Gitolite {
 		let full_name = format!("{}/{name}", self.host);
 		let url = format!("{}:{name}", self.ssh);
 		RemoteRepo {
-			rel_dir: full_name.clone(),
 			full_name,
 			id: None,
 			pushed_at: None,
@@ -125,7 +124,6 @@ mod tests {
 	fn remote_repo_clones_through_the_alias_under_the_host() {
 		let repo = Gitolite::new("home.example.com", "chats").remote_repo("src");
 		assert_eq!(repo.full_name, "home.example.com/src");
-		assert_eq!(repo.rel_dir, "home.example.com/src");
 		assert_eq!(repo.clone_url.as_deref(), Some("chats:src"));
 		assert_eq!(repo.ssh_url.as_deref(), Some("chats:src"));
 		assert!(repo.id.is_none() && repo.pushed_at.is_none());

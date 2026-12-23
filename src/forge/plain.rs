@@ -59,7 +59,6 @@ impl PlainGit {
 		let full_name = format!("{}/{path}", self.host);
 		let url = self.url(path);
 		RemoteRepo {
-			rel_dir: full_name.clone(),
 			full_name,
 			id: None,
 			pushed_at: None,

@@ -17,7 +17,7 @@ use super::{
 };
 use crate::{
 	config::Config,
-	forge::{RemoteRepo, wiki_url},
+	forge::{RemoteRepo, archive_path, wiki_url},
 };
 
 /// A clone or pull that a repo needs, decided before any git command runs.
@@ -89,7 +89,7 @@ impl Plan {
 		sync_state: &mut SyncState<'_>,
 	) {
 		for repo in repos {
-			if self.planned.contains(&repo.rel_dir) {
+			if self.planned.contains(&repo.full_name) {
 				continue;
 			}
 			let full_name = repo.full_name.as_str();
@@ -100,14 +100,14 @@ impl Plan {
 			if repo.fork && !wanted.forks {
 				// A fork archived by a one-off `sync --forks` is still the account's, so prune leaves it.
 				if ctx.opts.pruning {
-					self.kept.insert(repo.rel_dir.clone());
+					self.kept.insert(repo.full_name.clone());
 				}
 				sync_state.totals.excluded += 1;
 				continue;
 			}
 			// Only now, since a fork skipped for its owner may still be wanted as a pin or a starred repo.
-			self.planned.insert(repo.rel_dir.clone());
-			self.kept.insert(repo.rel_dir.clone());
+			self.planned.insert(repo.full_name.clone());
+			self.kept.insert(repo.full_name.clone());
 			let use_ssh = config.use_ssh_for(full_name);
 			let Some(url) = repo.clone_url(use_ssh) else {
 				let (missing, other) = if use_ssh { ("SSH", "HTTPS") } else { ("HTTPS", "SSH") };
@@ -117,12 +117,11 @@ impl Plan {
 				sync_state.totals.failed += 1;
 				continue;
 			};
-			let mut repo_dir = ctx.archive_dir.to_path_buf();
-			repo_dir.extend(repo.rel_dir.split('/'));
+			let repo_dir = archive_path(ctx.archive_dir, full_name);
 			// Wiki edits don't move the repo's push time, so the wiki is planned even when the repo
 			// itself is skipped as unchanged.
 			if wanted.wikis && repo.has_wiki {
-				self.kept.insert(format!("{}.wiki", repo.rel_dir));
+				self.kept.insert(format!("{}.wiki", repo.full_name));
 				self.add_wiki(full_name, &url, &repo_dir, ctx);
 			}
 			let already_cloned = repo_dir.exists();
@@ -180,9 +179,9 @@ impl Plan {
 		});
 	}
 
-	/// Keeps the repo at `rel_dir` without planning anything for it.
-	pub fn keep(&mut self, rel_dir: &str) {
-		self.kept.insert(rel_dir.to_string());
+	/// Keeps the repo `full_name` without planning anything for it.
+	pub fn keep(&mut self, full_name: &str) {
+		self.kept.insert(full_name.to_string());
 	}
 
 	pub fn into_kept(self) -> HashSet<String> {
@@ -361,7 +360,6 @@ mod tests {
 	fn remote(name: &str, ssh_url: Option<&str>) -> RemoteRepo {
 		RemoteRepo {
 			full_name: name.into(),
-			rel_dir: name.into(),
 			id: Some(1),
 			pushed_at: None,
 			fork: false,

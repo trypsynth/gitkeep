@@ -69,12 +69,11 @@ pub struct AccountRepos {
 	pub gists: Vec<RemoteRepo>,
 }
 
-/// Forge-neutral details for one remote repository. `full_name` is its key in the config and
-/// state files (`owner/repo` on GitHub, `host/namespace/project` elsewhere); `rel_dir` is its
-/// '/'-separated path under the archive root.
+/// Forge-neutral details for one remote repository.
 pub struct RemoteRepo {
+	/// Its key in the config and state files, `owner/repo` on GitHub and `host/namespace/project`
+	/// elsewhere, which is also its '/'-separated path under the archive root.
 	pub full_name: String,
-	pub rel_dir: String,
 	/// Stable id on the forge, used to follow renames and spot recreated repos. Plain git hosts and
 	/// gitolite don't have one.
 	pub id: Option<u64>,

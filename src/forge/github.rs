@@ -178,7 +178,6 @@ impl GitHub {
 
 fn remote_repo(repo: Repository) -> RemoteRepo {
 	RemoteRepo {
-		rel_dir: repo.full_name.clone(),
 		full_name: repo.full_name,
 		id: Some(repo.id),
 		pushed_at: repo.pushed_at,
@@ -194,7 +193,6 @@ fn remote_repo(repo: Repository) -> RemoteRepo {
 fn gist_repo(gist: &Gist, owner: &str) -> RemoteRepo {
 	let full_name = format!("gist.github.com/{owner}/{}", gist.id);
 	RemoteRepo {
-		rel_dir: full_name.clone(),
 		full_name,
 		id: None,
 		pushed_at: gist.updated_at,

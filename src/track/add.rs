@@ -176,7 +176,6 @@ mod tests {
 	fn repo(name: &str, fork: bool) -> (Option<String>, Resolved) {
 		let repo = RemoteRepo {
 			full_name: name.into(),
-			rel_dir: name.into(),
 			id: None,
 			pushed_at: None,
 			fork,
