@@ -11,9 +11,10 @@ use super::Verbosity;
 
 /// A git command that fails instead of stopping to ask for a username or password, which would hang
 /// a sync and garble the terminal when several run at once. Saved credential helpers still work.
+/// It always speaks English, since some failures can only be told apart by their message.
 fn git() -> Command {
 	let mut cmd = Command::new("git");
-	cmd.env("GIT_TERMINAL_PROMPT", "0");
+	cmd.env("GIT_TERMINAL_PROMPT", "0").env("LC_ALL", "C");
 	cmd
 }
 
@@ -160,5 +161,10 @@ mod tests {
 		assert!(!indicates_repo_identity_mismatch(
 			b"fatal: unable to access 'https://github.com/x/y.git': Could not resolve host"
 		));
+	}
+
+	#[test]
+	fn git_speaks_english_whatever_the_locale() {
+		assert!(git().get_envs().any(|(key, value)| key == "LC_ALL" && value.is_some_and(|v| v == "C")));
 	}
 }

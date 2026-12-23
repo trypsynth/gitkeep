@@ -5,6 +5,7 @@
 - Fixed a temporary GitHub error letting a stranger's repo replace a single repo of yours whose old name they took over
 - Failing to look up a single GitHub repo now says why, such as a rate limit
 - Fixed force-pushed repos getting a merge commit, instead of a fresh clone, when your git config sets `pull.rebase = false`
+- Fixed repos whose default branch was renamed failing to sync when git isn't in English
 
 ## 0.5.1
 
