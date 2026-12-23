@@ -201,6 +201,9 @@ pub fn sync_one_pinned(
 				"  {full_name} couldn't be found upstream. If it's gone, 'gitkeep remove {full_name}' stops tracking it."
 			);
 			plan.keep(full_name);
+			if config.pinned.iter().any(|p| p.full_name == full_name && p.wikis) {
+				plan.keep(&format!("{full_name}.wiki"));
+			}
 			return false;
 		}
 		Ok(None) => {
@@ -325,5 +328,19 @@ mod tests {
 		});
 		assert_eq!(totals.failed, 1);
 		assert_eq!(config.track[0].id, Some(9));
+	}
+
+	#[test]
+	fn pruning_keeps_the_wiki_of_a_pin_that_cannot_be_found() {
+		let mut config = Config::default();
+		config.pin_repo_with_options("alice/gone", None, None);
+		config.pinned[0].wikis = true;
+		let mut plan = Plan::default();
+		let opts = SyncOptions { pruning: true, ..SyncOptions::default() };
+		with_sync(Path::new("unused"), opts, |ctx, sync_state| {
+			sync_one_pinned("alice/gone", None, Ok(None), ctx, &mut config, sync_state, &mut plan);
+		});
+		let kept = plan.into_kept();
+		assert!(kept.contains("alice/gone") && kept.contains("alice/gone.wiki"));
 	}
 }

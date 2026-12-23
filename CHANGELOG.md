@@ -10,6 +10,7 @@
 - Fixed `gitkeep remove` accepting targets like `../Documents` and offering to delete folders outside the archive
 - Fixed a GitLab group or user that was renamed, deleted or hidden from you being treated as empty, which made `gitkeep prune` offer to delete its whole archive
 - Fixed gitkeep following a stranger who took over a tracked account's or repo's old name and replacing your copies with theirs
+- Fixed `gitkeep prune` offering to delete the wiki of a single repo it couldn't find upstream, though it keeps the repo
 
 ## 0.5.0
 
