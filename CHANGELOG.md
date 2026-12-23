@@ -6,6 +6,7 @@
 - Fixed `gitkeep login` not cloning your repos after you chose to track your own account, even with cloning after adding turned on
 - Fixed an archive directory like `~\gitkeep` on Windows creating a folder named `~` instead of using your home directory
 - The Windows binaries are now built with MSVC, so their downloads are named `gitkeep-x86_64-pc-windows-msvc.exe` and `gitkeep-aarch64-pc-windows-msvc.exe`
+- Fixed a repo whose commits were all deleted upstream replacing your copy with an empty one; the copy is now kept and reported. Repos that were always empty are no longer cloned again on every sync
 
 ## 0.5.0
 

@@ -13,7 +13,7 @@ use chrono::{DateTime, Utc};
 
 use super::{
 	SyncContext, SyncState, Verbosity,
-	git::{PullOutcome, git_clone, git_pull, update_submodules},
+	git::{PullOutcome, git_clone, git_head, git_pull, update_submodules},
 };
 use crate::{
 	config::Config,
@@ -255,6 +255,15 @@ fn reclone(job: &Job, verbosity: Verbosity) -> Outcome {
 	if let Err(e) = git_clone(&job.url, &tmp, verbosity) {
 		let _ = fs::remove_dir_all(&tmp);
 		return Outcome::Failed(format!("Failed to re-clone {}, so the old copy was kept: {e:#}.", job.full_name));
+	}
+	// An upstream that lost all its commits has nothing worth replacing the old copy with.
+	if git_head(&tmp).is_none() {
+		let _ = fs::remove_dir_all(&tmp);
+		return if git_head(&job.repo_dir).is_none() {
+			Outcome::UpToDate
+		} else {
+			Outcome::Failed(format!("{} has no commits upstream any more, so the old copy was kept.", job.full_name))
+		};
 	}
 	if let Err(e) = fs::remove_dir_all(&job.repo_dir).and_then(|()| fs::rename(&tmp, &job.repo_dir)) {
 		return Outcome::Failed(format!("Could not replace {} with its re-clone: {e}.", job.repo_dir.display()));
@@ -517,5 +526,43 @@ mod tests {
 	#[test]
 	fn pull_when_neither_pushed_at() {
 		assert!(!should_skip_pull(None, None));
+	}
+
+	#[test]
+	fn an_upstream_that_lost_its_commits_never_replaces_the_old_copy() {
+		let root = env::temp_dir().join(format!("gitkeep-emptied-test-{}", process::id()));
+		let source = root.join("source");
+		fs::create_dir_all(&source).unwrap();
+		let git = |dir: &Path, args: &[&str]| {
+			assert!(Command::new("git").args(args).current_dir(dir).output().unwrap().status.success());
+		};
+		git(&source, &["init", "-q", "--bare", "-b", "main"]);
+		let seed = root.join("seed");
+		let source_url = source.to_string_lossy().into_owned();
+		git(&root, &["clone", "-q", &source_url, "seed"]);
+		fs::write(seed.join("file"), "precious").unwrap();
+		git(&seed, &["add", "file"]);
+		git(&seed, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "init"]);
+		git(&seed, &["push", "-q", "origin", "HEAD:refs/heads/main"]);
+		let job = |name: &str, kind: JobKind| Job {
+			full_name: format!("owner/{name}"),
+			id: None,
+			pushed_at: None,
+			url: source_url.clone(),
+			repo_dir: root.join(name),
+			kind,
+			submodules: false,
+			wiki: false,
+		};
+		assert!(matches!(run_job(&job("repo", JobKind::Clone), Verbosity::Quiet), Outcome::Cloned { .. }));
+		git(&source, &["update-ref", "-d", "refs/heads/main"]);
+		let emptied = run_job(&job("repo", JobKind::Pull), Verbosity::Quiet);
+		let kept = root.join("repo").join("file").exists();
+		assert!(matches!(run_job(&job("empty", JobKind::Clone), Verbosity::Quiet), Outcome::Cloned { .. }));
+		let still_empty = run_job(&job("empty", JobKind::Pull), Verbosity::Quiet);
+		fs::remove_dir_all(&root).unwrap();
+		assert!(kept, "the old copy survives");
+		assert!(matches!(emptied, Outcome::Failed(_)));
+		assert!(matches!(still_empty, Outcome::UpToDate), "an empty repo isn't cloned again every sync");
 	}
 }
